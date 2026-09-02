@@ -4,7 +4,11 @@
 # response; diagnostics go to stderr. Every helper is fail-soft: on an internal
 # error it prints nothing / returns non-zero and never exits the caller.
 
-AGENT_HOOKS_ROOT="${AGENT_HOOKS_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# Locate this file under bash (BASH_SOURCE) or zsh (%x) so AGENT_HOOKS_ROOT is
+# right in either shell. The emitters are bash-only (adapters are bash scripts).
+_hl_src="${BASH_SOURCE[0]:-}"
+[ -n "$_hl_src" ] || [ -z "${ZSH_VERSION:-}" ] || eval '_hl_src="${(%):-%x}"'
+AGENT_HOOKS_ROOT="${AGENT_HOOKS_ROOT:-$(cd "$(dirname "${_hl_src:-.}")/.." && pwd)}"
 
 # ============================================================================ payload
 _hook_payload=""
@@ -85,11 +89,19 @@ hook_expand_tilde() {
 # string (BSD `realpath -q` prints nothing for missing paths — never let that
 # turn a blocked path into an empty match).
 hook_realpath_or_raw() {
-  local p r
-  p=$(hook_expand_tilde "${1-}"); p="${p%/}"
+  local p r q tail=""
+  p=$(hook_expand_tilde "${1-}")
   [ -n "$p" ] || { printf ''; return 0; }
-  r=$(realpath -q "$p" 2>/dev/null) || r=""
-  printf '%s' "${r:-$p}"
+  [ "$p" = / ] && { printf '/'; return 0; }
+  p="${p%/}"
+  # Canonicalise the deepest EXISTING ancestor and re-attach the missing tail,
+  # so /tmp/missing → /private/tmp/missing on macOS (symlinked ancestors).
+  q="$p"
+  while [ ! -e "$q" ] && [ "$q" != / ] && [ "$q" != . ] && [ -n "$q" ]; do
+    tail="/$(basename "$q")$tail"; q=$(dirname "$q")
+  done
+  r=$(realpath -q "$q" 2>/dev/null) || r=""
+  if [ -n "$r" ]; then printf '%s%s' "${r%/}" "$tail"; else printf '%s' "$p"; fi
 }
 # hook_text_has_token <text> <needle>: needle occurs with a path boundary on
 # both sides — "~/work" matches in "ls ~/work", "~/work/x", "X=~/work;" but not
@@ -126,28 +138,64 @@ hook_path_under() {
 }
 
 # ============================================================================ commands
-# hook_code_only <cmd>: the command with backslash-newlines joined, heredoc
-# bodies dropped and quoted strings emptied. Use it to decide what a command
-# DOES (is it a commit / push / add) — never to scan message content.
-hook_code_only() {
+# _hook_code_pass <cmd> <keep-quotes 0|1>: one quote-aware pass over the command.
+# Joins backslash-newlines; drops `#` comments (outside quotes) and heredoc
+# bodies (only a `<<WORD` seen OUTSIDE quotes opens one; `<<<` here-strings are
+# blanked); with keep-quotes=0 the CONTENT of quoted strings is emptied (`""`,
+# `''`), with 1 it is kept. Quote state carries across lines, so a multi-line
+# quoted string never leaks its inner lines as code and a quoted "<<EOF" never
+# swallows the lines after it.
+_hook_code_pass() {
   printf '%s\n' "${1-}" \
     | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta' \
-    | awk '
-        BEGIN { inhd = 0 }
-        inhd == 1 { if ($0 ~ ("^[[:space:]]*" term "[[:space:]]*$")) inhd = 0; next }
+    | awk -v keepq="${2:-0}" '
+        function skipws(s, j) { while (j <= length(s) && substr(s, j, 1) ~ /[ \t]/) j++; return j }
+        BEGIN { st = "none"; term = "" }
         {
           line = $0
-          # here-strings (<<< word) are not heredocs: blank them before looking for <<
-          gsub(/<<<[[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)/, " ", line)
-          if (match(line, /<<-?[[:space:]]*["'\'']?[A-Za-z_][A-Za-z0-9_]*["'\'']?/)) {
-            t = substr(line, RSTART, RLENGTH)
-            sub(/<<-?[[:space:]]*/, "", t); gsub(/["'\'']/, "", t)
-            term = t; inhd = 1
+          if (st == "hd") { l = line; sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l); if (l == term) st = "none"; next }
+          n = length(line); i = 1; res = ""; hd = ""
+          while (i <= n) {
+            c = substr(line, i, 1)
+            if (st == "dq") {
+              if (c == "\\") { if (keepq) res = res c substr(line, i + 1, 1); i += 2; continue }
+              if (c == "\"") { st = "none"; res = res c } else if (keepq) res = res c
+              i++; continue
+            }
+            if (st == "sq") {
+              if (c == "'\''") { st = "none"; res = res c } else if (keepq) res = res c
+              i++; continue
+            }
+            if (c == "\"") { st = "dq"; res = res c; i++; continue }
+            if (c == "'\''") { st = "sq"; res = res c; i++; continue }
+            if (c == "\\") { res = res c substr(line, i + 1, 1); i += 2; continue }
+            if (c == "#" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t;&|(]/)) break
+            if (substr(line, i, 3) == "<<<") {
+              j = skipws(line, i + 3); q = substr(line, j, 1)
+              if (q == "\"" || q == "'\''") { k = index(substr(line, j + 1), q); j = (k ? j + k : n) }
+              else { while (j <= n && substr(line, j, 1) !~ /[ \t;&|]/) j++; j-- }
+              res = res " "; i = j + 1; continue
+            }
+            if (substr(line, i, 2) == "<<") {
+              j = i + 2; if (substr(line, j, 1) == "-") j++
+              j = skipws(line, j); w = substr(line, j)
+              if (match(w, /^["'\'']?[A-Za-z_][A-Za-z0-9_]*["'\'']?/)) {
+                t = substr(w, RSTART, RLENGTH); gsub(/["'\'']/, "", t); hd = t
+                res = res "<<"; i = j + RLENGTH; continue
+              }
+            }
+            res = res c; i++
           }
-          print line
-        }' \
-    | sed -E -e "s/\"([^\"\\\\]|\\\\.)*\"/\"\"/g" -e "s/'[^']*'/''/g"
+          print res
+          if (hd != "") { st = "hd"; term = hd }
+        }'
 }
+# hook_code_only <cmd>: quotes emptied — use it to decide what a command DOES
+# (is it a commit / push / add), never to scan message content.
+hook_code_only() { _hook_code_pass "${1-}" 0; }
+# hook_code_view <cmd>: quotes kept — for pulling literal arguments (a `-C` dir)
+# out of code that is guaranteed free of comments and heredoc bodies.
+hook_code_view() { _hook_code_pass "${1-}" 1; }
 # hook_cmd_matches <text> <ERE>: ERE occurs at a command position (start, or
 # after ; & | ( ` or whitespace) and is followed by whitespace, a separator
 # (; & | ) >), or end — so `git push;`, `(git push)` and `git push>log` match.
@@ -163,8 +211,8 @@ hook_shell_bodies() {
     | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+|ssh[[:space:]]+([^[:space:]]+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
     | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
 }
-# `git [-C dir] [-c k=v] [--long-opt[=v]] <sub>`
-GIT_OPTS_RE='(-[Cc][[:space:]]*[^[:space:]]+[[:space:]]+|--[a-z-]+(=[^[:space:]]+)?[[:space:]]+)*'
+# `git [-C dir] [-c k=v] [-p|-P] [--long-opt[=v]] <sub>` — the dir may be quoted.
+GIT_OPTS_RE='(-[Cc][[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)[[:space:]]+|-[pP][[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*'
 hook_is_git_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "git[[:space:]]+${GIT_OPTS_RE}${2}"; }
 hook_is_gh_subcommand()  { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${2}"; }
 
@@ -186,20 +234,36 @@ _hook_resolve_dir() {
   [ -d "$d" ] || { printf ''; return 1; }
   printf '%s' "$d"
 }
-# hook_target_dir <cmd> <cwd>: the directory a git/gh command targets.
-# `git -C <dir>` wins; else a leading chain of `cd <dir>` hops separated by &&,
-# ; or newlines is followed while every hop is a literal, existing directory
-# (relative hops resolve against the previous one). A hop that cannot be
-# resolved — `$VAR`, `$(…)`, `cd -`, a missing dir — ends the chain and the
-# answer is cwd: no evidence of another repo is never a guess (fail toward cwd).
+# hook_target_dir <cmd> <cwd> [sub-ERE]: the directory a git/gh command targets.
+# Works on hook_code_view (comments and heredoc bodies gone, quotes kept), so
+# text in a comment or heredoc can never redirect the answer. With <sub-ERE>,
+# `-C` is read only from THAT git subcommand's own options (`git push; git -C /x
+# status` does not move the push); repeated `-C` compose. Otherwise a leading
+# chain of `cd <dir>` hops separated by &&, ; or newlines is followed while every
+# hop is a literal, existing directory (relative hops resolve against the
+# previous one). A hop that cannot be resolved — `$VAR`, `$(…)`, `cd -`, a
+# missing dir — ends the chain and the answer is cwd: absence of evidence is
+# never a guess (fail toward cwd).
 hook_target_dir() {
-  local cmd="${1-}" cwd="${2-}" d rest last=""
-  d=$(printf '%s' "$cmd" | tr '\n' ' ' | sed -nE 's/.*(^|[;&|[:space:]])git[[:space:]]+-C[[:space:]]*("[^"]+"|'\''[^'\'']+'\''|[^[:space:]]+).*/\2/p' | head -1)
-  if [ -n "$d" ]; then
-    d=$(_hook_resolve_dir "$d" "$cwd") && { printf '%s' "$d"; return 0; }
-    printf '%s' "$cwd"; return 0
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view m d rest last="" base
+  view=$(hook_code_view "$cmd" | tr '\n' ';')
+  if [ -n "$sub" ]; then
+    m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null | head -1)
+  else
+    m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}" 2>/dev/null | head -1)
   fi
-  rest=$(printf '%s' "$cmd" | tr '\n' ';')
+  if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
+    base="$cwd"
+    while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      d=$(_hook_resolve_dir "$d" "$base") || { printf '%s' "$cwd"; return 0; }
+      base="$d"
+    done <<EOF
+$(printf '%s' "$m" | grep -oE -- '-C[[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)' | sed -E 's/^-C[[:space:]]*//')
+EOF
+    printf '%s' "$base"; return 0
+  fi
+  rest="$view"
   while :; do
     d=$(printf '%s' "$rest" | sed -nE 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;).*/\1/p')
     [ -n "$d" ] || break
@@ -238,6 +302,8 @@ hook_ensure_scratch_excludes() {
   common=$(hook_common_dir "$dir") || return 0
   excl="$common/info/exclude"
   mkdir -p "$common/info" 2>/dev/null || return 0
+  # A last line without a newline would glue onto our first entry.
+  [ -s "$excl" ] && [ -n "$(tail -c1 "$excl" 2>/dev/null)" ] && printf '\n' >> "$excl" 2>/dev/null
   for d in '.plans/' '.review/'; do
     grep -qxF "$d" "$excl" 2>/dev/null || printf '%s\n' "$d" >> "$excl" 2>/dev/null || true
   done
@@ -266,7 +332,11 @@ _hook_identity_state=""   # "" = not tried yet | ok | missing
 hook_identity_available() {
   if [ -z "$_hook_identity_state" ]; then
     _hook_identity_state=missing
-    if [ -r "$AGENT_IDENTITY_ENV" ]; then
+    unset ZONES   # an inherited ZONES must not count as configuration
+    # The file is sourced in-process: refuse anything that is not plain
+    # KEY="value" assignments and comments (an `exit` there would kill the hook).
+    if [ -r "$AGENT_IDENTITY_ENV" ] \
+       && ! grep -Eqv '^[[:space:]]*(#.*|[A-Za-z_][A-Za-z0-9_]*=("[^"`$(]*"|[^[:space:]"`$(]*)|[A-Za-z_][A-Za-z0-9_]*="\$HOME[^"`$(]*"|)[[:space:]]*$' "$AGENT_IDENTITY_ENV" 2>/dev/null; then
       # shellcheck disable=SC1090
       if . "$AGENT_IDENTITY_ENV" 2>/dev/null && [ -n "${ZONES:-}" ]; then _hook_identity_state=ok; fi
     fi
@@ -288,7 +358,7 @@ hook_zone_for_path() {
   local p z root
   p=$(hook_realpath_or_raw "${1-}")
   hook_identity_available || { printf 'unknown'; return 0; }
-  for z in $ZONES; do
+  for z in $(hook_zones); do
     root=$(hook_realpath_or_raw "$(hook_zone_var "$z" ROOT)")
     [ -n "$root" ] || continue
     case "$p" in "$root"|"$root"/*) printf '%s' "$z"; return 0 ;; esac
@@ -310,7 +380,14 @@ hook_core() {
   bash "$core" 2>/dev/null || true
 }
 hook_field()    { printf '%s\n' "${1-}" | awk -F'\t' -v k="$2" '$1 == k { sub(/^[^\t]*\t/, ""); print }'; }
-hook_decision() { local d; d=$(hook_field "${1-}" decision | head -1); printf '%s' "${d:-allow}"; }
+# Missing decision = allow; a malformed one ("Deny", "block") = ask, so a broken
+# core is visible instead of silently allowing.
+hook_decision() {
+  local d; d=$(hook_field "${1-}" decision | head -1 | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+  case "$d" in ''|allow) printf 'allow' ;; deny|ask) printf '%s' "$d" ;; *) printf 'ask' ;; esac
+}
+# hook_reason <result>: reason lines joined with " / " (a core may emit several).
+hook_reason() { hook_field "${1-}" reason | awk 'NF { printf "%s%s", (n++ ? " / " : ""), $0 }'; }
 _hook_json_str() {
   if command -v jq >/dev/null 2>&1; then jq -n --arg s "${1-}" '$s'
   else python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "${1-}"; fi
@@ -320,7 +397,8 @@ _hook_json_str() {
 # PreToolUse: JSON decision — allow (optionally with updatedInput), deny, ask.
 claude_emit_pretool() {
   local res="${1-}" dec reason upd
-  dec=$(hook_decision "$res"); reason=$(hook_field "$res" reason | head -1); upd=$(hook_field "$res" updated_command | head -1)
+  dec=$(hook_decision "$res"); reason=$(hook_reason "$res"); upd=$(hook_field "$res" updated_command | head -1)
+  case "$dec" in deny|ask) [ -n "$reason" ] || reason="hook: malformed or missing decision from the core" ;; esac
   case "$dec" in
     deny|ask)
       printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":%s,"permissionDecisionReason":%s}}\n' \
@@ -347,8 +425,12 @@ claude_emit_session() {
   ctx=$(hook_field "$res" context); [ -n "$ctx" ] && printf '%s\n' "$ctx"
   if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
     hook_field "$res" env | while IFS= read -r kv; do
-      [ -n "$kv" ] || continue
-      printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
+      # Only KEY=VALUE with an identifier key: this file is sourced before every
+      # Bash call, so the key must never carry shell syntax.
+      case "$kv" in *=*) ;; *) continue ;; esac
+      k="${kv%%=*}"
+      case "$k" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+      printf 'export %s=%q\n' "$k" "${kv#*=}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
     done
   fi
   return 0
@@ -359,7 +441,8 @@ claude_emit_session() {
 #   {permission, user_message, agent_message[, updated_input]}
 cursor_emit_permission() {   # $1 result, $2 (optional) tool_input JSON to rewrite (preToolUse only)
   local res="${1-}" base="${2-}" dec reason upd
-  dec=$(hook_decision "$res"); reason=$(hook_field "$res" reason | head -1); upd=$(hook_field "$res" updated_command | head -1)
+  dec=$(hook_decision "$res"); reason=$(hook_reason "$res"); upd=$(hook_field "$res" updated_command | head -1)
+  case "$dec" in deny|ask) [ -n "$reason" ] || reason="hook: malformed or missing decision from the core" ;; esac
   case "$dec" in
     deny|ask)
       printf '{"permission":%s,"user_message":%s,"agent_message":%s}\n' \
@@ -379,7 +462,9 @@ cursor_emit_context() {
   local res="${1-}" ctx envj
   ctx=$(hook_field "$res" context)
   if command -v jq >/dev/null 2>&1; then
-    envj=$(hook_field "$res" env | jq -Rn '[inputs | select(length > 0) | capture("^(?<k>[^=]+)=(?<v>.*)$")] | from_entries' 2>/dev/null) || envj='{}'
+    # `key`/`value` names: jq 1.7's from_entries rejects the k/v short forms.
+    # Same identifier rule as claude_emit_session so both dialects drop the same lines.
+    envj=$(hook_field "$res" env | jq -Rn '[inputs | select(length > 0) | capture("^(?<key>[A-Za-z_][A-Za-z0-9_]*)=(?<value>.*)$")] | from_entries' 2>/dev/null) || envj='{}'
     [ -n "$envj" ] || envj='{}'
     jq -cn --arg c "$ctx" --argjson e "$envj" \
       '{} | (if ($c | length) > 0 then .additional_context = $c else . end) | (if ($e | length) > 0 then .env = $e else . end)'

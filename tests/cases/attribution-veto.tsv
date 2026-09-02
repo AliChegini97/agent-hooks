@@ -14,3 +14,4 @@ allow	$REPO	grep -rn co-authored-by: . | head	not a commit
 allow	$REPO	cat <<'EOF' > fixtures/msg.txt\nCo-Authored-By: someone <x@y>\nEOF	heredoc writing a fixture is not a commit
 allow	$REPO	git log --format='%(trailers:key=Co-authored-by)' -5	log, not commit
 allow	$REPO	echo 'git commit -m "Co-Authored-By: x"' > run.sh	quoted command text is not a commit
+deny	$REPO	git -p commit -m "x" -m "Co-Authored-By: Claude <noreply@anthropic.com>"	-p global flag

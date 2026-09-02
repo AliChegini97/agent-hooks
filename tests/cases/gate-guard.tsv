@@ -42,3 +42,11 @@ deny	$REPO	bash -c "true; git push origin ach/pending"	push inside a nested shel
 deny	$REPO	sh -c 'git push'	single-quoted nested body
 deny	$REPO	eval "git push --force-with-lease"	eval body
 allow	$REPO	echo "bash -c 'git push'" > notes.txt	quoted text that is NOT executed
+# --- framework review (2026-09-02): comments/heredocs cannot redirect -C; -p flag; quoted "<<EOF"
+deny	$REPO	git push origin HEAD # git -C $WT	-C inside a trailing comment is ignored
+deny	$REPO	git push origin HEAD <<EOF\ngit -C $WT\nEOF	-C inside a heredoc body is ignored
+deny	$REPO	git push; git -C $WT status	-C on a later command does not move the push
+allow	$REPO	git -C $WT push	-C on the push itself is honoured
+deny	$REPO	git -p push origin HEAD	-p global flag
+deny	$REPO	echo "<<EOF"\ngit push origin HEAD	a quoted <<EOF is not a heredoc opener
+allow	$REPO	git commit -m "x\ngit push\ny"	multi-line quoted string is not code

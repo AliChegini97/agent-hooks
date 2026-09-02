@@ -13,7 +13,9 @@ BACKUP="$HOME/.claude/backups/agent-hooks-$(date +%Y%m%d_%H%M%S)"
 link_file() {
   local src="$1" dst="$2"
   if [ -e "$dst" ] && [ ! -L "$dst" ]; then
-    mkdir -p "$BACKUP"; cp -R "$dst" "$BACKUP/"; echo "  ⚠ backed up real file: $dst → $BACKUP/"
+    # Same basenames exist for both editors: keep them apart in the backup.
+    local sub; sub="$BACKUP/$(basename "$(dirname "$(dirname "$dst")")")"
+    mkdir -p "$sub"; cp -R "$dst" "$sub/"; echo "  ⚠ backed up real file: $dst → $sub/"
   fi
   rm -rf "$dst"
   ln -sfn "$src" "$dst"

@@ -40,7 +40,7 @@ fi
 
 # Gate 2: resolve the repo the command targets and its branch. A target inside
 # a .git directory (`cd repo/.git && git push`) maps back to its work tree.
-target=$(hook_target_dir "$cmd" "$cwd")
+target=$(hook_target_dir "$cmd" "$cwd" 'push')
 [ -n "$target" ] && [ -d "$target" ] || { printf 'decision\tallow\n'; exit 0; }
 if ! hook_in_git_repo "$target"; then
   wt=$(hook_work_tree_of "$target") || wt=""

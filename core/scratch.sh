@@ -22,7 +22,7 @@ hook_is_git_subcommand "$cmd" 'add' || { printf 'decision\tallow\n'; exit 0; }
 # Gate 2: the repo the add targets — `git -C <dir>` wins, then a leading
 # `cd <dir> &&` prefix, else the agent's cwd (stdin cwd, never the session
 # root). Outside a work tree there is nothing to protect.
-target=$(hook_target_dir "$cmd" "$cwd")
+target=$(hook_target_dir "$cmd" "$cwd" 'add')
 hook_in_git_repo "$target" || { printf 'decision\tallow\n'; exit 0; }
 
 # Best-effort backstop: the scratch dirs are excluded in the shared git dir.

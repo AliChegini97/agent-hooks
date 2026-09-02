@@ -9,6 +9,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export AGENT_HOOKS_ROOT="$ROOT"
 T=$(mktemp -d "${TMPDIR:-/tmp}/agent-hooks-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
+T=$(cd "$T" && pwd -P)   # canonical: /var → /private/var on macOS
 export T
 # Per-run identity fixture so concurrent test runs never share state.
 export AGENT_IDENTITY_ENV="$T/identity.env"
@@ -141,6 +142,7 @@ for hook in "${hooks[@]}"; do
     : > "$T/raw-last"
     u=$(run_cursor "$hook" "$kind" "$cwd" "$input"); uraw=$(cat "$T/raw-last" 2>/dev/null || true)
     ok=1
+    if [ "$c" = n/a ] && [ "$u" = n/a ]; then ok=0; note="$note (NO ADAPTER FOUND for $hook)"; fi
     [ "$c" = n/a ] || [ "$c" = "$expect" ] || ok=0
     [ "$u" = n/a ] || [ "$u" = "$expect" ] || ok=0
     if [ "$c" != n/a ] && [ "$u" != n/a ] && [ "$c" != "$u" ]; then ok=0; fi

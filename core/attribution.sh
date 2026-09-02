@@ -43,7 +43,7 @@ files=$(printf '%s' "$cmd" \
   | tr -s '[:space:]' '\n' \
   | awk 'prev == "-F" || prev == "--file" || prev == "--body-file" || prev == "-t" || prev == "--template" { print } { prev = $0 }' 2>/dev/null) || files=""
 if [ -n "$files" ]; then
-  base=$(hook_target_dir "$cmd" "$cwd")
+  base=$(hook_target_dir "$cmd" "$cwd" 'commit')
   while IFS= read -r f; do
     [ -n "$f" ] || continue
     f=${f#\"}; f=${f%\"}; f=${f#\'}; f=${f%\'}

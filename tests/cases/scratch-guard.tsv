@@ -42,3 +42,6 @@ allow	$REPO	git commit -m "git add .plans was rejected"	add inside a commit mess
 allow	$REPO	cat <<'EOF' > notes.sh\ngit add .plans/pending.md\ngit add -A\nEOF	heredoc body mentioning git add is not an add
 allow	$REPO	printf '%s\\n' "git add -A" >> .review/log.txt	quoted add plus .review redirect target is not an add
 allow	$REPO	grep -rn "git add" .plans/	grep over .plans is not an add
+# --- framework review (2026-09-02)
+ask	$REPO	git -p add .plans/x.md	-p global flag
+ask	$REPO	echo "<<EOF"\ngit add .review/note.md	a quoted <<EOF is not a heredoc opener

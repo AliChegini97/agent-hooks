@@ -47,10 +47,20 @@ that cannot decide prints `decision<TAB>allow`. Cores may touch the filesystem o
 in the ways the original hooks did (scratch excludes, retro marker files).
 
 Cores source `lib/hooklib.sh` for payload-independent helpers: command shape
-tests (`hook_is_git_subcommand`, `hook_code_only`), repo resolution
-(`hook_target_dir`, `hook_common_dir`, `hook_ensure_scratch_excludes`), path
-matching with boundaries (`hook_text_mentions_path`, `hook_path_under`), and the
-identity-zone helpers (`hook_zone_for_path`, `hook_zone_var`).
+tests (`hook_is_git_subcommand`, `hook_is_gh_subcommand`, `hook_cmd_matches`,
+`hook_code_only` = quotes emptied, `hook_code_view` = quotes kept, both free of
+comments and heredoc bodies; `hook_shell_bodies` = one-level `sh -c`/`eval`/`ssh`
+bodies), repo resolution (`hook_target_dir cmd cwd [sub]` — pass the git
+subcommand so `-C` is read from that command only; `hook_in_git_repo`,
+`hook_work_tree_of`, `hook_common_dir`, `hook_ensure_scratch_excludes`), path
+matching with boundaries (`hook_text_mentions_path`, `hook_path_under`,
+`hook_realpath_or_raw`), and the identity-zone helpers (`hook_zone_for_path`,
+`hook_zone_var`, `hook_zones`, `hook_other_zones`).
+
+`env` keys must be shell identifiers (`[A-Za-z_][A-Za-z0-9_]*`); both emitters
+drop anything else, because Claude Code sources `CLAUDE_ENV_FILE` before every
+Bash call. `decision` values other than `allow|deny|ask` are treated as `ask`
+with a "malformed core output" reason so a broken core is visible, not silent.
 
 ## Adapters (`adapters/<platform>/<name>.sh`)
 

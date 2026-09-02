@@ -64,7 +64,8 @@ hook_file_path() {
 # cwd:"" plus workspace_roots; Claude sends cwd, which follows `cd` and
 # worktrees (CLAUDE_PROJECT_DIR does not: it stays at the session's start root).
 hook_cwd() {
-  local c; c=$(hook_json '.cwd // empty')
+  local c; c=$(hook_json '.new_cwd // empty')            # Claude CwdChanged
+  [ -n "$c" ] || c=$(hook_json '.cwd // empty')
   [ -n "$c" ] || c=$(hook_json '.tool_input.working_directory // empty')
   [ -n "$c" ] || c=$(hook_json '.workspace_roots[0] // empty')
   [ -n "$c" ] || c="${CLAUDE_PROJECT_DIR:-}"
@@ -200,7 +201,7 @@ hook_code_view() { _hook_code_pass "${1-}" 1; }
 # after ; & | ( ` or whitespace) and is followed by whitespace, a separator
 # (; & | ) >), or end — so `git push;`, `(git push)` and `git push>log` match.
 hook_cmd_matches() {
-  printf '%s' "${1-}" | grep -Eq "(^|[;&|(\`[:space:]])${2}([[:space:];&|)>]|$)"
+  printf '%s' "${1-}" | grep -Eq "(^|[;&|(\`[:space:]])${2}([[:space:];&|)>\`]|$)"
 }
 # hook_shell_bodies <cmd>: the quoted bodies handed to a nested shell —
 # `bash|sh|zsh -c "…"`, `eval "…"`, `ssh host "…"` — one level deep, one body per

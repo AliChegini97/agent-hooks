@@ -1,0 +1,6 @@
+# expect	cwd	input(source)	note      — kind session-env: Claude only (Cursor n/a); env = GH_CONFIG_DIR exported
+env	$T/zoneA/repoA	startup	zone A repo exports its gh config dir
+env	$T/zoneB/repoB	resume	zone B, any source
+env	$T/zoneA	compact	the tree root itself is in the zone
+noenv	$T/notrepo	startup	outside every tree: gh stays logged out by design
+noenv	$REPO	startup	fixture repo is outside the zones

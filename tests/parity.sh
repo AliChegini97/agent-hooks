@@ -58,7 +58,7 @@ kind_of() {
     retro-nag) echo stop ;;
     session-context) echo session ;;
     secrets-guard|identity-read-guard) echo read ;;
-    identity-env) echo session ;;
+    identity-env) echo session-env ;;
     *) echo shell ;;
   esac
 }
@@ -76,10 +76,11 @@ run_claude() {   # hook kind cwd input
     read)    payload=$(jq -cn --arg f "$in" --arg d "$cwd" '{hook_event_name:"PreToolUse",tool_name:"Read",tool_input:{file_path:$f},cwd:$d}') ;;
     edit)    payload=$(jq -cn --arg f "$in" --arg d "$cwd" '{hook_event_name:"PostToolUse",tool_name:"Write",tool_input:{file_path:$f},tool_output:"",cwd:$d}') ;;
     stop)    payload=$(jq -cn --arg d "$cwd" '{hook_event_name:"Stop",stop_hook_active:false,cwd:$d}') ;;
-    session) payload=$(jq -cn --arg s "$in" --arg d "$cwd" '{hook_event_name:"SessionStart",source:$s,cwd:$d}') ;;
+    session|session-env) payload=$(jq -cn --arg s "$in" --arg d "$cwd" '{hook_event_name:"SessionStart",source:$s,cwd:$d}') ;;
   esac
   # CLAUDE_PROJECT_DIR deliberately points at the MAIN repo so worktree cases
   # prove the adapter reads cwd (F03).
+  : > "$T/claude-env-$hook.sh"
   out=$(printf '%s' "$payload" | CLAUDE_PROJECT_DIR="$REPO" CLAUDE_ENV_FILE="$T/claude-env-$hook.sh" bash "$adapter" 2>"$T/err"); rc=$?
   printf 'rc=%s stdout=%s stderr=%s' "$rc" "$out" "$(cat "$T/err")" > "$T/raw-last"
   case "$kind" in
@@ -90,6 +91,7 @@ run_claude() {   # hook kind cwd input
     edit)    [ "$rc" = 2 ] && echo context || echo nocontext ;;
     stop)    [ "$rc" = 2 ] && echo followup || echo nofollowup ;;
     session) [ -n "$out" ] && echo context || echo nocontext ;;
+    session-env) grep -q '^export GH_CONFIG_DIR=' "$T/claude-env-$hook.sh" 2>/dev/null && echo env || echo noenv ;;
   esac
 }
 run_cursor() {   # hook kind cwd input
@@ -103,6 +105,7 @@ run_cursor() {   # hook kind cwd input
     edit)    payload=$(jq -cn --arg f "$in" --arg d "$cwd" '{hook_event_name:"afterFileEdit",file_path:$f,edits:[],workspace_roots:[$d]}') ;;
     stop)    payload=$(jq -cn --arg d "$cwd" '{hook_event_name:"stop",status:"completed",loop_count:0,cwd:"",workspace_roots:[$d]}') ;;
     session) payload=$(jq -cn --arg s "$in" --arg d "$cwd" '{hook_event_name:"sessionStart",source:$s,cwd:"",workspace_roots:[$d]}') ;;
+    session-env) echo n/a; return ;;
   esac
   out=$(printf '%s' "$payload" | bash "$adapter" 2>"$T/err"); rc=$?
   printf 'rc=%s stdout=%s stderr=%s' "$rc" "$out" "$(cat "$T/err")" > "$T/raw-last"

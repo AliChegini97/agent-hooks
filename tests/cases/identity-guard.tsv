@@ -1,0 +1,64 @@
+# expect	cwd	input	note      — zones: A=$T/zoneA (gh $T/gh-A, gitconfig $T/.gitconfig-A, key $T/.ssh/id_A), B likewise
+# --- gh auth
+deny	$T/zoneA/repoA	gh auth login	login
+deny	$T/zoneA/repoA	gh auth switch -u other	switch
+deny	$T/zoneA/repoA	gh auth token	token
+deny	$T/zoneA/repoA	echo $(gh auth token)	token inside $( )
+deny	$T/zoneA/repoA	TOKEN=`gh auth token`; echo $TOKEN	token inside backticks
+deny	$T/zoneA/repoA	gh auth status --show-token	show-token
+deny	$T/zoneA/repoA	gh auth status -h github.com -t	short -t
+deny	$T/zoneA/repoA	gh auth setup-git	setup-git
+allow	$T/zoneA/repoA	gh auth status	plain status is fine
+allow	$T/zoneA/repoA	gh pr list --limit 5	ordinary gh
+allow	$T/zoneA/repoA	echo "gh auth login"	quoted text
+allow	$T/zoneA/repoA	git commit -m "docs: never run gh auth login"	quoted text in a commit message
+# --- identity-config writes vs reads
+deny	$T/zoneA/repoA	git config --global user.email x@y	global write
+deny	$T/zoneA/repoA	git config user.email "x@y"	local write, quoted value
+deny	$T/zoneA/repoA	git config --local user.name "X Y"	local write
+deny	$T/zoneA/repoA	git config --unset user.email	unset
+deny	$T/zoneA/repoA	git config --add includeIf.gitdir:~/x/.path ~/.gitconfig-x	includeIf write
+deny	$T/zoneA/repoA	git config core.sshCommand "ssh -i ~/.ssh/other"	sshCommand write
+deny	$T/zoneA/repoA	git config commit.gpgsign false	gpgsign write
+deny	$T/zoneA/repoA	git config --global --edit	edit
+allow	$T/zoneA/repoA	git config user.email	read
+allow	$T/zoneA/repoA	git config --get user.email	read --get
+allow	$T/zoneA/repoA	git config --show-origin --show-scope --get user.email	read with origin
+allow	$T/zoneA/repoA	git config -l	list
+allow	$T/zoneA/repoA	git config --list --show-origin	list
+allow	$T/zoneA/repoA	git config core.pager cat	non-identity key write is fine
+allow	$T/zoneA/repoA	git config pull.rebase true	non-identity key write
+deny	$T/zoneA/repoA	git -c user.email=x@y commit -m x	-c identity override
+deny	$T/zoneA/repoA	git -c commit.gpgsign=false commit -m x	-c gpgsign override
+allow	$T/zoneA/repoA	git -c core.pager=cat log -1	-c non-identity
+deny	$T/zoneA/repoA	git commit --author="X <x@y>" -m x	--author
+deny	$T/zoneA/repoA	git commit -m x --author "X <x@y>"	--author after -m
+deny	$T/zoneA/repoA	GIT_AUTHOR_EMAIL=x@y git commit -m x	env override
+deny	$T/zoneA/repoA	export GIT_COMMITTER_NAME=X; git commit -m x	exported env override
+deny	$T/zoneA/repoA	export GH_TOKEN=abc; gh pr list	GH_TOKEN
+deny	$T/zoneA/repoA	GITHUB_TOKEN=abc gh api user	GITHUB_TOKEN
+deny	$T/zoneA/repoA	git remote set-url origin https://github.com/x/y.git	https remote
+deny	$T/zoneA/repoA	git remote add upstream https://github.com/x/y	https remote add
+allow	$T/zoneA/repoA	git remote set-url origin git@github.com:x/y.git	ssh remote
+allow	$T/zoneA/repoA	git remote -v	read remotes
+# --- GH_CONFIG_DIR
+allow	$T/zoneA/repoA	GH_CONFIG_DIR=$T/gh-A gh pr list	own zone's dir
+deny	$T/zoneA/repoA	GH_CONFIG_DIR=$T/gh-B gh pr list	other zone's dir
+deny	$T/zoneA/repoA	export GH_CONFIG_DIR=/tmp/gh; gh pr list	arbitrary dir
+deny	$T/notrepo	GH_CONFIG_DIR=$T/gh-A gh pr list	outside every tree: no identity at all
+# --- other zones' files and trees
+deny	$T/zoneA/repoA	cat $T/.gitconfig-B	other gitconfig
+deny	$T/zoneA/repoA	ls $T/gh-B/	other gh dir
+deny	$T/zoneA/repoA	cp $T/gh-B/hosts.yml /tmp/	other gh dir file
+deny	$T/zoneA/repoA	ssh -i $T/.ssh/id_B git@github.com	other key
+deny	$T/zoneA/repoA	cat $T/.ssh/id_B.pub	other pubkey
+allow	$T/zoneA/repoA	cat $T/.gitconfig-A	own identity file (the secrets guard, not this one, covers keys)
+allow	$T/zoneA/repoA	ls $T/zoneB	visiting the other tree is not an identity file
+deny	$T/zoneA/repoA	direnv exec $T/zoneB gh pr list	direnv into the other tree
+allow	$T/zoneA/repoA	direnv exec $T/zoneA gh pr list	direnv into own tree
+deny	$T/notrepo	cat $T/gh-A/hosts.yml	unknown zone: every identity file is off limits
+deny	$T/notrepo	direnv exec $T/zoneA gh pr list	unknown zone: no direnv into any tree
+allow	$T/notrepo	git status	unknown zone, harmless command
+allow	$T/zoneA/repoA	git worktree list	not an identity command
+allow	$T/zoneA/repoA	ls $T/zoneB-extra	prefix of a tree name is not the tree
+allow	$T/zoneA/repoA	git push	push itself is the gate's business

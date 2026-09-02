@@ -102,7 +102,17 @@ hook_realpath_or_raw() {
     tail="/$(basename "$q")$tail"; q=$(dirname "$q")
   done
   r=$(realpath -q "$q" 2>/dev/null) || r=""
-  if [ -n "$r" ]; then printf '%s%s' "${r%/}" "$tail"; else printf '%s' "$p"; fi
+  [ -n "$r" ] || { printf '%s' "$p"; return 0; }
+  r="${r%/}"
+  # Re-attach the missing tail lexically: `..` pops, `.` is skipped — so
+  # zone/../../outside never reads as "inside zone".
+  local seg
+  while IFS= read -r seg; do
+    case "$seg" in ''|.) ;; ..) r="${r%/*}" ;; *) r="$r/$seg" ;; esac
+  done <<EOF
+$(printf '%s\n' "$tail" | tr '/' '\n')
+EOF
+  printf '%s' "${r:-/}"
 }
 # hook_text_has_token <text> <needle>: needle occurs with a path boundary on
 # both sides — "~/work" matches in "ls ~/work", "~/work/x", "X=~/work;" but not
@@ -146,15 +156,15 @@ hook_path_under() {
 # `''`), with 1 it is kept. Quote state carries across lines, so a multi-line
 # quoted string never leaks its inner lines as code and a quoted "<<EOF" never
 # swallows the lines after it.
-_hook_code_pass() {
+_hook_code_pass() {   # <cmd> <keep-quotes 0|1> [keep-heredoc-bodies 0|1]
   printf '%s\n' "${1-}" \
     | sed -e ':a' -e '/\\$/N; s/\\\n/ /; ta' \
-    | awk -v keepq="${2:-0}" '
+    | awk -v keepq="${2:-0}" -v keephd="${3:-0}" '
         function skipws(s, j) { while (j <= length(s) && substr(s, j, 1) ~ /[ \t]/) j++; return j }
         BEGIN { st = "none"; term = "" }
         {
           line = $0
-          if (st == "hd") { l = line; sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l); if (l == term) st = "none"; next }
+          if (st == "hd") { l = line; sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l); if (l == term) st = "none"; else if (keephd) print line; next }
           n = length(line); i = 1; res = ""; hd = ""
           while (i <= n) {
             c = substr(line, i, 1)
@@ -193,10 +203,14 @@ _hook_code_pass() {
 }
 # hook_code_only <cmd>: quotes emptied — use it to decide what a command DOES
 # (is it a commit / push / add), never to scan message content.
-hook_code_only() { _hook_code_pass "${1-}" 0; }
+hook_code_only() { _hook_code_pass "${1-}" 0 0; }
 # hook_code_view <cmd>: quotes kept — for pulling literal arguments (a `-C` dir)
 # out of code that is guaranteed free of comments and heredoc bodies.
-hook_code_view() { _hook_code_pass "${1-}" 1; }
+hook_code_view() { _hook_code_pass "${1-}" 1 0; }
+# *_hd variants keep heredoc BODIES (still no comments): for guards where a
+# heredoc fed to a shell or interpreter is as good as a command (secrets).
+hook_code_only_hd() { _hook_code_pass "${1-}" 0 1; }
+hook_code_view_hd() { _hook_code_pass "${1-}" 1 1; }
 # hook_cmd_matches <text> <ERE>: ERE occurs at a command position (start, or
 # after ; & | ( ` or whitespace) and is followed by whitespace, a separator
 # (; & | ) >), or end — so `git push;`, `(git push)` and `git push>log` match.
@@ -208,12 +222,14 @@ hook_cmd_matches() {
 # line. Cores that gate a command shape test these too, so `bash -c "git push"`
 # is still a push. Not a sandbox: deeper nesting and unquoted bodies pass.
 hook_shell_bodies() {
-  printf '%s' "${1-}" \
+  # From the comment- and heredoc-free view (quotes kept): a `bash -c "…"` that
+  # only appears inside a heredoc body or a comment is not executed.
+  hook_code_view "${1-}" \
     | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+|ssh[[:space:]]+([^[:space:]]+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
     | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
 }
 # `git [-C dir] [-c k=v] [-p|-P] [--long-opt[=v]] <sub>` — the dir may be quoted.
-GIT_OPTS_RE='(-[Cc][[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)[[:space:]]+|-[pP][[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*'
+GIT_OPTS_RE='(-[Cc][[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)[[:space:]]+|-[pP][[:space:]]+|--(git-dir|work-tree|namespace|config-env)[[:space:]]+[^[:space:]]+[[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*'
 hook_is_git_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "git[[:space:]]+${GIT_OPTS_RE}${2}"; }
 hook_is_gh_subcommand()  { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${2}"; }
 

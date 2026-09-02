@@ -1,0 +1,27 @@
+---
+description: Git and GitHub identity follow the directory tree; hooks enforce it
+alwaysApply: true
+---
+
+# Git identity (machine-level rule)
+
+This machine splits git and `gh` identity by directory tree (the mapping lives
+in `~/.config/agent-identity.env`, outside every repo). Identity follows the
+**repository's location**: `includeIf` in `~/.gitconfig` picks the author,
+signing key and SSH key; `GH_CONFIG_DIR` picks the `gh` login. Hooks from
+`~/phd/agent-hooks` enforce all of this — work with them, not around them.
+
+- `gh …` commands are rewritten to export the tree's `GH_CONFIG_DIR` for you.
+  Do not set `GH_CONFIG_DIR` yourself and do not use `direnv exec`.
+- Never run `gh auth login`, `gh auth switch`, `gh auth setup-git`,
+  `gh auth token`, or set `GH_TOKEN`/`GITHUB_TOKEN`. Outside the identity trees
+  `gh` is logged out by design.
+- Never set `user.name`/`user.email` in any scope, nor `git -c user.*`,
+  `--author`, or `GIT_AUTHOR_*`/`GIT_COMMITTER_*`. If a commit fails with
+  "Author identity unknown", the repo is outside the identity trees: move it
+  into the right tree or ask the user.
+- Never read, copy or use another tree's identity files (its gitconfig
+  fragment, `gh` config dir, SSH keys). Keep `origin` on SSH
+  (`git@github.com:…`), never HTTPS.
+- Keep worktrees and clones inside the same tree as their main checkout —
+  never under `/tmp` or `~/.cursor`.

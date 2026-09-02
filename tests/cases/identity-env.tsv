@@ -4,3 +4,4 @@ env	$T/zoneB/repoB	resume	zone B, any source
 env	$T/zoneA	compact	the tree root itself is in the zone
 noenv	$T/notrepo	startup	outside every tree: gh stays logged out by design
 noenv	$REPO	startup	fixture repo is outside the zones
+noenv	$T/zoneA/nope/../../outside	startup	.. after a missing component does not land inside the zone

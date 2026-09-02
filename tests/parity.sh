@@ -27,7 +27,9 @@ setup() {
   WT="$T/wt"; gitq -C "$REPO" worktree add -q "$WT" -b ach/approved 2>/dev/null
   mkdir -p "$WT/.plans" "$WT/.review"; printf 'plan\n' > "$WT/.plans/approved.md"; : > "$WT/.plans/approved.approved"
   printf 'Co-Authored-By: Claude <noreply@anthropic.com>\n' > "$T/attrib-msg.txt"
-  mkdir -p "$T/notrepo"
+  mkdir -p "$T/notrepo" "$T/proj/sub" "$T/x" "$T/zoneA/sub"
+  : > "$T/proj/.env"; : > "$T/proj/.env.local"; : > "$T/proj/.env.example"; : > "$T/proj/sub/.env.production"; : > "$T/x/.envrc"
+  : > "$REPO/.env.local"; : > "$REPO/.env.example"
   # identity fixture: two zones under $T
   mkdir -p "$T/zoneA/repoA" "$T/zoneB/repoB" "$T/gh-A" "$T/gh-B"
   cat > "$AGENT_IDENTITY_ENV" <<EOF
@@ -59,6 +61,7 @@ kind_of() {
     session-context) echo session ;;
     secrets-guard|identity-read-guard) echo read ;;
     identity-env) echo session-env ;;
+    identity-rewrite) echo pretool ;;
     *) echo shell ;;
   esac
 }
@@ -84,7 +87,12 @@ run_claude() {   # hook kind cwd input
   out=$(printf '%s' "$payload" | CLAUDE_PROJECT_DIR="$REPO" CLAUDE_ENV_FILE="$T/claude-env-$hook.sh" bash "$adapter" 2>"$T/err"); rc=$?
   printf 'rc=%s stdout=%s stderr=%s' "$rc" "$out" "$(cat "$T/err")" > "$T/raw-last"
   case "$kind" in
-    shell|pretool|read)
+    pretool)
+      [ "$rc" = 2 ] && { echo deny; return; }
+      local d u; d=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null)
+      u=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.updatedInput.command // empty' 2>/dev/null)
+      [ -n "$u" ] && echo rewrite || echo "${d:-allow}" ;;
+    shell|read)
       [ "$rc" = 2 ] && { echo deny; return; }
       local d; d=$(printf '%s' "$out" | jq -r '.hookSpecificOutput.permissionDecision // empty' 2>/dev/null)
       echo "${d:-allow}" ;;
@@ -110,7 +118,11 @@ run_cursor() {   # hook kind cwd input
   out=$(printf '%s' "$payload" | bash "$adapter" 2>"$T/err"); rc=$?
   printf 'rc=%s stdout=%s stderr=%s' "$rc" "$out" "$(cat "$T/err")" > "$T/raw-last"
   case "$kind" in
-    shell|pretool|read)
+    pretool)
+      local p u; p=$(printf '%s' "$out" | jq -r '.permission // empty' 2>/dev/null)
+      u=$(printf '%s' "$out" | jq -r '.updated_input.command // empty' 2>/dev/null)
+      [ -n "$u" ] && echo rewrite || echo "${p:-allow}" ;;
+    shell|read)
       local p; p=$(printf '%s' "$out" | jq -r '.permission // empty' 2>/dev/null); echo "${p:-allow}" ;;
     edit|session)
       local c; c=$(printf '%s' "$out" | jq -r '.additional_context // empty' 2>/dev/null); [ -n "$c" ] && echo context || echo nocontext ;;

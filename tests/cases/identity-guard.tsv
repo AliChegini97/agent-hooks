@@ -62,3 +62,53 @@ allow	$T/notrepo	git status	unknown zone, harmless command
 allow	$T/zoneA/repoA	git worktree list	not an identity command
 allow	$T/zoneA/repoA	ls $T/zoneB-extra	prefix of a tree name is not the tree
 allow	$T/zoneA/repoA	git push	push itself is the gate's business
+# --- Phase 2 verification (2026-09-02)
+deny	$T/zoneA/repoA	git config --global user.useConfigOnly false	the fail-closed switch
+deny	$T/zoneA/repoA	git -c user.useConfigOnly=false commit -m x	-c on the switch
+deny	$T/zoneA/repoA	gh config get -h github.com oauth_token	token via gh config
+deny	$T/zoneA/repoA	echo $(gh config get oauth_token -h github.com)	token via gh config in $( )
+allow	$T/zoneA/repoA	gh config get git_protocol	harmless gh config read
+deny	$T/zoneA/repoA	gh config set git_protocol https	https git ops via token
+deny	$T/zoneA/repoA	git -c "user.email=x@y" commit -m x	quoted -c
+deny	$T/zoneA/repoA	git -c 'user.name=Foo Bar' commit -m x	single-quoted -c with space
+deny	$T/zoneA/repoA	git config --global "user.email" x@y	quoted key
+deny	$T/zoneA/repoA	git config --global --unset 'user.email'	quoted key unset
+allow	$T/zoneA/repoA	git commit -m "git -c user.email=x commit"	quoted text is still text
+deny	$T/zoneA/repoA	bash -c "gh auth token"	nested body
+deny	$T/zoneA/repoA	sh -c 'git config --global user.email x@y'	nested body write
+deny	$T/zoneA/repoA	eval "git -c user.email=x@y commit -m x"	eval body
+allow	$T/zoneA/repoA	cat <<'EOF' > cases.txt\nbash -c "gh auth token"\nEOF	nested body only inside a heredoc is text
+deny	$T/zoneA/repoA	/opt/homebrew/bin/gh auth token	absolute gh
+deny	$T/zoneA/repoA	/usr/bin/git config --global user.email x@y	absolute git
+deny	$T/zoneA/repoA	git config --global author.email x@y	author.* key
+deny	$T/zoneA/repoA	git -c committer.name=X commit -m x	committer.* key
+deny	$T/zoneA/repoA	git filter-branch -f --env-filter 'export GIT_AUTHOR_EMAIL=x@y' HEAD	filter-branch authorship rewrite
+deny	$T/zoneA/repoA	git filter-repo --mailmap mailmap.txt	filter-repo mailmap
+deny	$T/zoneA/repoA	GIT_SSH_COMMAND="ssh -i /tmp/otherkey" git push	ssh command override
+deny	$T/zoneA/repoA	GIT_CONFIG_GLOBAL=/tmp/gc git commit -m x	config override
+deny	$T/zoneA/repoA	git remote set-url origin https://x@github.com/x/y.git	https with userinfo
+deny	$T/zoneA/repoA	git remote set-url origin https://www.github.com/x/y	https www
+deny	$T/zoneA/repoA	git push https://github.com/x/y.git main	push to https url
+deny	$T/zoneA/repoA	git config remote.origin.url https://github.com/x/y	remote url via config
+deny	$T/zoneA/repoA	git config --global url.https://github.com/.insteadOf git@github.com:	insteadOf rewrite
+allow	$T/zoneA/repoA	git clone https://github.com/x/y	public clone over https is a read
+allow	$T/zoneA/repoA	curl -sI https://github.com/x/y	url argument, not a remote
+allow	$T/zoneA/repoA	git config user.email 2>/dev/null	read with redirection
+allow	$T/zoneA/repoA	git config --get user.email > /tmp/out	read redirected
+allow	$T/zoneA/repoA	git config --get-regexp user	read regexp
+allow	$T/zoneA/repoA	git log --author=x -5	log filter, not an override
+deny	$T/zoneA/repoA	git config unset user.email	git 2.46 unset form
+deny	$T/zoneA/repoA	git config set user.email x@y	git 2.46 set form
+deny	$T/zoneA/repoA	git config edit	git 2.46 edit form
+deny	$T/zoneA/repoA	git config --global --remove-section user	remove section
+deny	$T/zoneA/repoA	git config --global --remove-section 'includeIf.gitdir:~/x/'	remove quoted includeIf section
+deny	$T/zoneA/repoA	cd $T/zoneB/repoB && gh pr create --fill	gh in the other tree
+deny	$T/zoneA/repoA	cd $T/zoneB/repoB; gh pr list	gh in the other tree (;)
+allow	$T/zoneA/repoA	cd $T/zoneB/repoB && git status	git in the other tree is fine
+deny	$T/zoneA/repoA	source $T/zoneB/.envrc; gh pr list	sourcing the other tree's envrc
+deny	$T/zoneA/repoA	. $T/zoneB/.envrc	dot-sourcing the other tree's envrc
+allow	$T/zoneA/repoA	grep GH_TOKEN= .env	assignment text as a grep pattern
+allow	$T/zoneA/repoA	echo GH_CONFIG_DIR=/tmp/somewhere	assignment text as an echo argument
+deny	$T/zoneA/repoA	echo GH_CONFIG_DIR=$T/gh-B	…but naming the other zone's gh dir is still a mention of its identity file
+allow	$T/zoneA/repoA	git --git-dir .git config user.email	git-dir space form read
+deny	$T/zoneA/repoA	git --git-dir .git config user.email x@y	git-dir space form write

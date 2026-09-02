@@ -38,6 +38,10 @@ echo "🪝 Cursor adapters → $CURSOR_HOOKS"
 for a in "$ROOT"/adapters/cursor/*.sh; do link_file "$a" "$CURSOR_HOOKS/$(basename "$a")"; done
 prune_dangling "$CURSOR_HOOKS"
 
+echo "📐 Cursor rules → $HOME/.cursor/rules"
+mkdir -p "$HOME/.cursor/rules"
+for r in "$ROOT"/rules/*.mdc; do [ -f "$r" ] && link_file "$r" "$HOME/.cursor/rules/$(basename "$r")"; done
+
 echo "🔑 identity zones config"
 if [ -f "$IDENTITY_ENV" ]; then
   echo "  ✓ present: $IDENTITY_ENV"

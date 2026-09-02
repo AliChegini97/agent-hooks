@@ -1,0 +1,11 @@
+# AI-attribution markers — one extended regex per line, matched against the
+# LOWERCASED commit/PR text (inline and in -F/--body-file/--template files).
+# Shared by both platforms' attribution-veto adapters; edit here only.
+# Trailer syntax is anchored (colon after co-authored-by, tool name after
+# "generated with") so ordinary prose such as "regenerated with DepMap" passes.
+co-authored-by:
+generated with \[?(claude|cursor|codex|copilot)
+noreply@anthropic\.com
+cursoragent@cursor\.com
+made-with: cursor
+cursor\.com/agents

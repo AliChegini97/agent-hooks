@@ -1,0 +1,16 @@
+# expect	cwd	input	note	[requires]
+allow	$REPO	git commit -m "fix: tighten regex"	plain commit
+deny	$REPO	git commit -m "feat: x" -m "Co-Authored-By: Claude <noreply@anthropic.com>"	trailer inline
+deny	$REPO	git commit -q -m "feat: x\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"	claude footer
+deny	$REPO	git -C $REPO commit -m "x" -m "Made-with: Cursor"	cursor footer via git -C
+deny	$REPO	gh pr create --title x --body "see https://cursor.com/agents"	cursor agents url
+deny	$REPO	gh pr edit 12 --body "Generated with Codex"	codex footer on pr edit
+deny	$REPO	git commit -F $T/attrib-msg.txt	marker inside -F message file
+deny	$REPO	gh pr create --body-file=$T/attrib-msg.txt	marker inside --body-file=path
+allow	$REPO	gh pr create --body-file /nonexistent/body.md	missing message file allows
+allow	$REPO	git commit -m "Regenerated with DepMap 25Q3 release"	F07: prose, not a tool footer
+allow	$REPO	git commit -m "docs: note that Co-Authored-By trailers are banned"	no colon after trailer name
+allow	$REPO	grep -rn co-authored-by: . | head	not a commit
+allow	$REPO	cat <<'EOF' > fixtures/msg.txt\nCo-Authored-By: someone <x@y>\nEOF	heredoc writing a fixture is not a commit
+allow	$REPO	git log --format='%(trailers:key=Co-authored-by)' -5	log, not commit
+allow	$REPO	echo 'git commit -m "Co-Authored-By: x"' > run.sh	quoted command text is not a commit

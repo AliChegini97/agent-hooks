@@ -1,0 +1,7 @@
+.DS_Store
+.plans/
+.review/
+.last-parity.log
+tests/fixtures/identity.env
+# Never commit a real machine identity mapping.
+agent-identity.env

@@ -1,0 +1,117 @@
+# agent-hooks — the core / adapter contract
+
+One decision, two dialects. Every rule is implemented **once** as a *core* script
+that knows nothing about Claude Code or Cursor; a thin *adapter* per platform
+parses that platform's stdin JSON, calls the core, and emits that platform's
+response. The parity test feeds identical situations to both adapters and asserts
+identical decisions.
+
+```
+adapters/claude/<name>.sh   ──┐                       ┌── ~/.claude/hooks/<name>.sh   (symlink)
+                              ├─→ core/<rule>.sh  ←───┤
+adapters/cursor/<name>.sh   ──┘                       └── ~/.cursor/hooks/<name>.sh   (symlink)
+```
+
+Hook *registration* (which script runs on which event) stays in the starters:
+`claude-code-starter/settings.json` (`hooks:` block) and `cursor-starter/hooks.json`.
+Both reference hooks by file name, so the adapter file names are the contract with
+the starters. Adding a hook = adding a core + two adapters here **and** an entry in
+each starter.
+
+## Core scripts (`core/<rule>.sh`)
+
+Input is environment variables set by the adapter — never stdin, never JSON:
+
+| Variable | Meaning |
+|---|---|
+| `HOOK_PLATFORM` | `claude` or `cursor` (cores rarely need it) |
+| `HOOK_COMMAND` | the shell command about to run (shell hooks) |
+| `HOOK_CWD` | where the agent is: stdin `cwd`, else `workspace_roots[0]`, else `CLAUDE_PROJECT_DIR`, else `PWD` |
+| `HOOK_FILE_PATH` | file being read / edited (read and edit hooks) |
+| `HOOK_SOURCE` | session-start source: `startup`, `resume`, `clear`, `compact`, … |
+| `HOOK_TOOL_NAME` | platform tool name (`Bash`, `Shell`, `Read`, …) |
+
+Output is TAB-separated `key<TAB>value` lines on stdout:
+
+| Key | Value | Used by |
+|---|---|---|
+| `decision` | `allow` \| `deny` \| `ask` (missing = allow) | permission hooks |
+| `reason` | one line shown to the user and the model | permission hooks |
+| `updated_command` | rewritten command (adapter emits `updatedInput` / `updated_input`) | permission hooks |
+| `context` | text for the model (repeatable) | session-start, post-edit |
+| `env` | `KEY=VALUE` (repeatable) | session-start |
+| `followup` | one-shot follow-up message | stop |
+
+Cores **always exit 0** and print nothing on stderr in normal operation. A core
+that cannot decide prints `decision<TAB>allow`. Cores may touch the filesystem only
+in the ways the original hooks did (scratch excludes, retro marker files).
+
+Cores source `lib/hooklib.sh` for payload-independent helpers: command shape
+tests (`hook_is_git_subcommand`, `hook_code_only`), repo resolution
+(`hook_target_dir`, `hook_common_dir`, `hook_ensure_scratch_excludes`), path
+matching with boundaries (`hook_text_mentions_path`, `hook_path_under`), and the
+identity-zone helpers (`hook_zone_for_path`, `hook_zone_var`).
+
+## Adapters (`adapters/<platform>/<name>.sh`)
+
+Each adapter is ~15 lines:
+
+```bash
+#!/usr/bin/env bash
+set -u
+_self="${BASH_SOURCE[0]}"; while [ -L "$_self" ]; do _t=$(readlink "$_self"); case "$_t" in /*) _self="$_t" ;; *) _self="$(dirname "$_self")/$_t" ;; esac; done
+. "$(cd "$(dirname "$_self")/../.." && pwd)/lib/hooklib.sh"
+hook_read_payload
+HOOK_PLATFORM=claude HOOK_COMMAND=$(hook_command) HOOK_CWD=$(hook_cwd) HOOK_TOOL_NAME=$(hook_tool_name)
+export HOOK_PLATFORM HOOK_COMMAND HOOK_CWD HOOK_TOOL_NAME
+claude_emit_pretool "$(hook_core attribution)"
+exit 0
+```
+
+Emitters in `lib/hooklib.sh` do the dialect mapping:
+
+| Situation | Claude Code | Cursor |
+|---|---|---|
+| permission (pre-tool) | `claude_emit_pretool` → `hookSpecificOutput.permissionDecision` (+`updatedInput`) | `cursor_emit_permission` → `{permission, user_message, agent_message}` (+`updated_input`, preToolUse only) |
+| text for the model after an edit | `claude_emit_block_if … context` → exit 2 + stderr (the only channel) | `cursor_emit_context` → `{additional_context}` |
+| stop-time follow-up | `claude_emit_block_if … followup` → exit 2 + stderr | `cursor_emit_followup` → `{followup_message}` |
+| session start | `claude_emit_session` → stdout context; `env` → appended to `$CLAUDE_ENV_FILE` | `cursor_emit_context` → `{additional_context, env}` |
+
+Platform facts the adapters encode (do not re-derive):
+
+- Claude's `CLAUDE_PROJECT_DIR` stays at the session's start root inside worktrees
+  and after `cd`; stdin `cwd` follows the agent. Always prefer `cwd`.
+- Cursor frequently sends `cwd: ""`; `workspace_roots[0]` is the fallback.
+- Cursor's sessionStart `env` reaches later *hook processes only*, never the
+  agent's Shell tool. Only a `preToolUse` hook can rewrite a command
+  (`updated_input`); `beforeShellExecution` cannot.
+- Cursor honours `ask` on `beforeShellExecution` but not on `preToolUse`;
+  `failClosed: true` on a crashing script blocks every tool — adapters must emit
+  a decision on every path.
+- Claude's `Read(...)` permission-deny rules also cover `cat`/`head`/`sed` of
+  those paths from Bash; Cursor's `beforeReadFile` does not.
+
+## Fail-open by design
+
+Adapters allow on any internal error (missing `jq`, unparsable payload, missing
+core). Guards that must fail closed rely on the platform: Cursor
+`failClosed: true` on the hooks.json entry; Claude has no equivalent, so a Claude
+guard failing open is a known limitation documented per hook.
+
+## Tests
+
+`tests/parity.sh [hook …]` builds throwaway git fixtures, runs every case in
+`tests/cases/<hook>.tsv` through both adapters, and fails on any expectation or
+parity mismatch. Case format (TAB-separated, `#` comments, `\n` escapes honoured):
+
+```
+expect	cwd	input	note	[requires]
+```
+
+`expect` ∈ `allow deny ask context nocontext followup nofollowup`.
+`cwd`/`input` may use `$T` (temp root), `$REPO` (main checkout, branch
+`ach/pending` with an unapproved `.plans/pending.md`), `$WT` (worktree on
+`ach/approved` with `.plans/approved.md` + `.plans/approved.approved`, no RETRO).
+`input` is the command (shell hooks), file path (read/edit hooks), source (session)
+or `-` (stop). `requires` names a binary the case needs (e.g. `ruff`); the case is
+skipped when it is absent.

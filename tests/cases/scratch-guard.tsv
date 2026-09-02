@@ -1,0 +1,44 @@
+# expect	cwd	input	note	[requires]
+# --- F23 FIRST. The first hook run in this file must be the worktree blind add: its untracked
+#     .plans/approved.md is hidden from `git status` only if THIS run writes the exclude to the main
+#     checkout's .git/info/exclude (git never reads .git/worktrees/<wt>/info/exclude). Any $REPO case
+#     before it would write the same file and mask a wrong-location write. With the Claude runner's
+#     CLAUDE_PROJECT_DIR=$REPO this also proves the status check ran against the worktree (F03).
+allow	$WT	git add -A	F23: blind add in worktree allows only if exclude landed in main .git/info/exclude
+allow	$REPO	git -C $WT add .	F23: blind dot-add in worktree via git -C from main cwd
+allow	$REPO	cd $WT && git add --all	F23: blind --all in worktree via cd prefix
+# --- happy paths
+allow	$REPO	git add README.md	plain add of a tracked file
+allow	$REPO	git add -A	blind add: excludes suppress untracked .plans/ so status is clean
+allow	$REPO	git add .	blind dot-add: same, nothing scratch shows in status
+allow	$REPO	git add -A && git commit -m "feat: x"	blind add chained with commit, scratch dirs excluded
+allow	$REPO	git status -- .plans	not an add
+allow	$REPO	git log --oneline -- .plans .review	log mentioning scratch dirs is not an add
+allow	$REPO	git diff --stat .review/	diff of .review is not an add
+# --- explicit adds ask
+ask	$REPO	git add .plans/pending.md	explicit .plans path
+ask	$REPO	git add .review	explicit .review dir
+ask	$REPO	git add -f ".plans/pending.md"	quoted explicit path is still an explicit add
+ask	$REPO	git add README.md .plans/pending.md	explicit path among others
+ask	$REPO	git -c core.quotePath=false add .plans/pending.md	git -c option before add
+ask	$REPO	git add -A .plans	blind flag plus explicit path asks
+ask	$REPO	git add -f .review/notes.md && git commit -m "wip"	explicit add chained with commit asks
+allow	$REPO	git add docs/.plans-archive.md	.plans- is not the scratch dir (boundary)
+allow	$REPO	git add notes.review.md	.review. is not the scratch dir (boundary)
+# --- F03: target repo resolution (git -C > leading cd prefix > stdin cwd); Claude runner sets CLAUDE_PROJECT_DIR=$REPO
+ask	$WT	git add .plans/approved.md	F03: cwd is the worktree, not CLAUDE_PROJECT_DIR
+ask	$REPO	git -C $WT add .plans/approved.md	F03: git -C worktree from main checkout cwd
+ask	$REPO	git -C "$WT" add .plans/approved.md	F03: quoted git -C path
+ask	$REPO	cd $WT && git add .plans/approved.md	F03: cd-prefix targets the worktree
+allow	$REPO	git -C $T/notrepo add .plans/x.md	F03: git -C non-repo allows even though cwd is a repo
+allow	$REPO	cd $T/notrepo && git add -A	F03: cd-prefix into non-repo allows
+allow	$REPO	cd $T/notrepo; git add .plans/x.md	F03: semicolon cd-prefix into non-repo allows
+# --- non-repo cwd
+allow	$T/notrepo	git add .plans/x.md	non-repo cwd allows (Claude original asked: it resolved via CLAUDE_PROJECT_DIR)
+allow	$T/notrepo	git add -A	non-repo blind add allows
+# --- F24-style: git add detected as a command; quoted text and heredoc bodies ignored
+allow	$REPO	echo 'git add .plans/pending.md' > run.sh	quoted command text is not an add
+allow	$REPO	git commit -m "git add .plans was rejected"	add inside a commit message is not an add
+allow	$REPO	cat <<'EOF' > notes.sh\ngit add .plans/pending.md\ngit add -A\nEOF	heredoc body mentioning git add is not an add
+allow	$REPO	printf '%s\\n' "git add -A" >> .review/log.txt	quoted add plus .review redirect target is not an add
+allow	$REPO	grep -rn "git add" .plans/	grep over .plans is not an add

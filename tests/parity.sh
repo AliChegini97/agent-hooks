@@ -135,6 +135,9 @@ for hook in "${hooks[@]}"; do
     # Fresh fixtures for hooks that leave state (retro marker) — copy is cheap.
     : > "$T/raw-last"
     c=$(run_claude "$hook" "$kind" "$cwd" "$input"); craw=$(cat "$T/raw-last" 2>/dev/null || true)
+    # One-shot state (the retro marker) is shared across editors by design;
+    # reset it between the two runs so the Cursor adapter sees the same fixture.
+    rm -f "$REPO/.review/.retro-nag-"* "$WT/.review/.retro-nag-"* 2>/dev/null
     : > "$T/raw-last"
     u=$(run_cursor "$hook" "$kind" "$cwd" "$input"); uraw=$(cat "$T/raw-last" 2>/dev/null || true)
     ok=1

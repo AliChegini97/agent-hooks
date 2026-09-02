@@ -1,0 +1,15 @@
+# expect	cwd	input	note	[requires]
+# Stop hooks carry no command: `input` is ignored ("-" by convention); the repo is resolved from cwd (Claude: stdin cwd, Cursor: workspace_roots[0] since cwd:"").
+followup	$WT	-	F03: worktree on ach/approved with .plans/approved.approved and no RETRO line → nag (CLAUDE_PROJECT_DIR points at $REPO)
+nofollowup	$REPO	-	main checkout on ach/pending: plan exists but no .approved → quiet
+nofollowup	$T/notrepo	-	not a git repo → quiet
+nofollowup	$T/origin.git	-	bare repo (not a work tree) → quiet
+nofollowup	$T/does-not-exist	-	missing cwd → git fails → quiet (fail-open)
+followup	$WT/.plans	-	subdirectory of the worktree resolves to the worktree root → nag
+nofollowup	$REPO/.review	-	subdirectory of the unapproved checkout → quiet
+nofollowup	$REPO	git -C $WT status	stop payload has no command: `git -C $WT` in input does not retarget; cwd=$REPO decides
+nofollowup	$REPO	cd $WT && git status	`cd $WT &&` prefix in input does not retarget either; cwd=$REPO decides
+followup	$WT	git -C $REPO status	input mentioning the unapproved repo does not suppress; cwd=$WT decides
+nofollowup	$REPO	echo "RETRO approved"	quoted text naming the approved issue is not a retro record and not a cwd
+nofollowup	$REPO	cat <<EOF\nRETRO approved\nEOF	heredoc body naming the approved issue is irrelevant to a stop hook
+followup	$WT	-	marker was cleared by the harness after the earlier $WT case → fires again (once-only is covered by an inline check, see report)

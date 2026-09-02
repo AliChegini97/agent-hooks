@@ -1,0 +1,20 @@
+# expect	cwd	input	note	[requires]
+# session hook: input is the SessionStart/sessionStart `source`. An input of `\n` expands to a bare newline,
+# which the adapters strip → empty source (what Cursor really sends → network allowed, F27).
+context	$REPO	startup	startup: fetch + snapshot
+context	$REPO	resume	resume: cached refs, no fetch (F27)
+context	$REPO	clear	clear: cached refs, no fetch (F27)
+context	$REPO	compact	compact: cached refs, no fetch (F27)
+context	$REPO	\n	empty source (Cursor): treated like startup (F27)
+context	$REPO	agent	unknown source: cached refs, still a snapshot
+context	$WT	startup	worktree via stdin cwd, not CLAUDE_PROJECT_DIR (F03)
+context	$WT	resume	worktree resume: cached refs
+context	$REPO/.plans	startup	subdirectory of the repo resolves to the repo
+context	$REPO	git -C $WT status	source is not a command: git -C text is just a non-startup source
+context	$REPO	cd $WT && git fetch	source is not a command: cd-prefix text is just a non-startup source
+context	$REPO	"startup"	quoted text is not the startup keyword: cached refs
+context	$REPO	cat <<EOF\nstartup\nEOF	heredoc-looking text is not the startup keyword: cached refs
+nocontext	$T/notrepo	startup	not a git repo: no output at all
+nocontext	$T/notrepo	resume	not a git repo on resume: no output at all
+nocontext	$T/notrepo	\n	not a git repo, empty source: no output at all
+nocontext	$T/does-not-exist	startup	missing cwd: no output at all

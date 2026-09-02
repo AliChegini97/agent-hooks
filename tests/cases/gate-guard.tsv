@@ -1,0 +1,44 @@
+# expect	cwd	input	note	[requires]
+deny	$REPO	git push	gated branch, plain push
+deny	$REPO	git push -u origin ach/pending	gated branch, push with args
+deny	$REPO	gh pr create --title x --body y	gated branch, pr create
+deny	$REPO	git push --force-with-lease origin HEAD	F24: push with long option still a push
+deny	$REPO	git push --dry-run	dry run still reveals publish intent
+deny	$REPO	git -c push.default=current push	F24: git -c k=v before push
+deny	$REPO	git --no-pager push	F24: git --long-opt before push
+deny	$REPO	git status && git push	push after && in a chain
+deny	$REPO	git add -A; git commit -m "wip"; git push	push at end of ; chain
+allow	$WT	git push	F03: worktree with marker, cwd read from stdin not CLAUDE_PROJECT_DIR
+allow	$WT	gh pr create --fill	marker present in worktree, pr create allows
+allow	$REPO	git -C $WT push	F03: git -C targets approved worktree from gated cwd
+deny	$WT	git -C $REPO push origin HEAD	F03: git -C targets gated repo from approved cwd
+allow	$REPO	cd $WT && git push	F03: cd prefix targets approved worktree
+deny	$WT	cd $REPO && git push	F03: cd prefix targets gated repo
+deny	$WT	cd $REPO; git push	F03: cd ; prefix targets gated repo
+allow	$REPO	git commit -m "docs: mention git push in the runbook"	F24: quoted text is not a push
+allow	$REPO	echo "gh pr create"	F24: quoted gh pr create is not a command
+allow	$REPO	echo 'run git push when ready' >> notes.md	F24: single-quoted text is not a push
+allow	$REPO	cat <<'EOF' > runbook.md\ngit push origin main\ngh pr create --fill\nEOF	F24: heredoc body is not a command
+allow	$REPO	git log --grep 'git push' --oneline	not a push
+allow	$REPO	git status	non-publish git command
+allow	$REPO	gh pr view 12	gh subcommand other than pr create
+allow	$REPO	gh pr list	gh pr list is not create
+allow	$T/notrepo	git push	not a git repo
+allow	$T/notrepo	gh pr create --fill	not a git repo, pr create
+allow	$REPO	git -C $T/notrepo push	git -C into a non-repo
+# --- verifier regressions (2026-09-02): cd chains, .git dirs, separators, here-strings, nested shells
+deny	$REPO	cd /nonexistent && git push	cd to a missing dir is no evidence of another repo → cwd (gated)
+deny	$REPO	cd /tmp && cd $REPO && git push	cd chain: last resolvable hop is the gated repo
+allow	$REPO	cd $REPO && cd $WT && git push	cd chain ends in the approved worktree
+deny	$REPO	cd $VAR && git push	unexpandable cd target → cwd (gated)
+deny	$WT	cd $REPO\ngit status\ngit push -u origin ach/pending	newline-separated cd prefix resolves to the gated repo
+deny	$REPO	cd $REPO/.git && git push	push from inside .git maps back to the work tree
+deny	$REPO	git push;true	trailing ; is a separator
+deny	$REPO	(git push)	closing paren is a separator
+deny	$REPO	git push>push.log 2>&1	redirect right after push
+deny	$REPO	git push&&echo done	&& right after push
+deny	$REPO	read x <<< "word"\ngit push	here-string is not a heredoc
+deny	$REPO	bash -c "true; git push origin ach/pending"	push inside a nested shell body still publishes
+deny	$REPO	sh -c 'git push'	single-quoted nested body
+deny	$REPO	eval "git push --force-with-lease"	eval body
+allow	$REPO	echo "bash -c 'git push'" > notes.txt	quoted text that is NOT executed

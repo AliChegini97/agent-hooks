@@ -78,7 +78,7 @@ hook_tool_input_json() { hook_json '.tool_input // {}'; }
 # ============================================================================ paths
 hook_expand_tilde() {
   local p="${1-}"
-  case "$p" in "~") p="$HOME" ;; "~/"*) p="$HOME/${p#\~/}" ;; esac
+  case "$p" in "~") p="${HOME:-}" ;; "~/"*) p="${HOME:-}/${p#\~/}" ;; esac
   printf '%s' "$p"
 }
 # Canonical path when it exists; otherwise the tilde-expanded, slash-trimmed raw
@@ -106,6 +106,7 @@ hook_text_mentions_path() {
   local text="${1-}" p="${2-}" rel
   [ -n "$p" ] || return 1
   hook_text_has_token "$text" "$p" && return 0
+  [ -n "${HOME:-}" ] || return 1
   case "$p" in "$HOME"/*)
     rel="${p#"$HOME"/}"
     hook_text_has_token "$text" "~/$rel" && return 0
@@ -136,6 +137,8 @@ hook_code_only() {
         inhd == 1 { if ($0 ~ ("^[[:space:]]*" term "[[:space:]]*$")) inhd = 0; next }
         {
           line = $0
+          # here-strings (<<< word) are not heredocs: blank them before looking for <<
+          gsub(/<<<[[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)/, " ", line)
           if (match(line, /<<-?[[:space:]]*["'\'']?[A-Za-z_][A-Za-z0-9_]*["'\'']?/)) {
             t = substr(line, RSTART, RLENGTH)
             sub(/<<-?[[:space:]]*/, "", t); gsub(/["'\'']/, "", t)
@@ -146,9 +149,19 @@ hook_code_only() {
     | sed -E -e "s/\"([^\"\\\\]|\\\\.)*\"/\"\"/g" -e "s/'[^']*'/''/g"
 }
 # hook_cmd_matches <text> <ERE>: ERE occurs at a command position (start, or
-# after ; & | ( ` or whitespace) and is followed by whitespace or end.
+# after ; & | ( ` or whitespace) and is followed by whitespace, a separator
+# (; & | ) >), or end — so `git push;`, `(git push)` and `git push>log` match.
 hook_cmd_matches() {
-  printf '%s' "${1-}" | grep -Eq "(^|[;&|(\`[:space:]])${2}([[:space:]]|$)"
+  printf '%s' "${1-}" | grep -Eq "(^|[;&|(\`[:space:]])${2}([[:space:];&|)>]|$)"
+}
+# hook_shell_bodies <cmd>: the quoted bodies handed to a nested shell —
+# `bash|sh|zsh -c "…"`, `eval "…"`, `ssh host "…"` — one level deep, one body per
+# line. Cores that gate a command shape test these too, so `bash -c "git push"`
+# is still a push. Not a sandbox: deeper nesting and unquoted bodies pass.
+hook_shell_bodies() {
+  printf '%s' "${1-}" \
+    | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+|ssh[[:space:]]+([^[:space:]]+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
+    | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
 }
 # `git [-C dir] [-c k=v] [--long-opt[=v]] <sub>`
 GIT_OPTS_RE='(-[Cc][[:space:]]*[^[:space:]]+[[:space:]]+|--[a-z-]+(=[^[:space:]]+)?[[:space:]]+)*'
@@ -156,22 +169,61 @@ hook_is_git_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "git[[:s
 hook_is_gh_subcommand()  { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${2}"; }
 
 # ============================================================================ repo
-# hook_target_dir <cmd> <cwd>: the directory a git/gh command targets —
-# `git -C <dir>` wins, then a leading `cd <dir> &&` / `cd <dir>;` prefix, else cwd.
-hook_target_dir() {
-  local cmd="${1-}" cwd="${2-}" d=""
-  d=$(printf '%s' "$cmd" | sed -nE 's/.*(^|[;&|[:space:]])git[[:space:]]+-C[[:space:]]*("[^"]+"|'\''[^'\'']+'\''|[^[:space:]]+).*/\2/p' | head -1)
-  [ -n "$d" ] || d=$(printf '%s' "$cmd" | sed -nE 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;).*/\1/p' | head -1)
-  if [ -n "$d" ]; then
-    d=${d#\"}; d=${d%\"}; d=${d#\'}; d=${d%\'}
-    d=$(hook_expand_tilde "$d")
-    case "$d" in /*) ;; *) d="$cwd/$d" ;; esac
-  else
-    d="$cwd"
-  fi
+# _hook_resolve_dir <token> <base>: absolute path of a LITERAL directory token
+# (quotes stripped, ~ / $HOME expanded, relative to <base>) that exists; prints
+# nothing for `-`, tokens with $ or backticks (unexpandable here) or missing dirs.
+_hook_resolve_dir() {
+  local d="${1-}" base="${2-}"
+  d=${d#\"}; d=${d%\"}; d=${d#\'}; d=${d%\'}
+  case "$d" in
+    '$HOME'|'${HOME}') d="${HOME:-}" ;;
+    '$HOME/'*) d="${HOME:-}/${d#\$HOME/}" ;;
+    '${HOME}/'*) d="${HOME:-}/${d#\$\{HOME\}/}" ;;
+  esac
+  case "$d" in ''|'-'|*'$'*|*'`'*) printf ''; return 1 ;; esac
+  d=$(hook_expand_tilde "$d")
+  case "$d" in /*) ;; *) d="$base/$d" ;; esac
+  [ -d "$d" ] || { printf ''; return 1; }
   printf '%s' "$d"
 }
-hook_in_git_repo() { git -C "${1:-.}" rev-parse --is-inside-work-tree >/dev/null 2>&1; }
+# hook_target_dir <cmd> <cwd>: the directory a git/gh command targets.
+# `git -C <dir>` wins; else a leading chain of `cd <dir>` hops separated by &&,
+# ; or newlines is followed while every hop is a literal, existing directory
+# (relative hops resolve against the previous one). A hop that cannot be
+# resolved — `$VAR`, `$(…)`, `cd -`, a missing dir — ends the chain and the
+# answer is cwd: no evidence of another repo is never a guess (fail toward cwd).
+hook_target_dir() {
+  local cmd="${1-}" cwd="${2-}" d rest last=""
+  d=$(printf '%s' "$cmd" | tr '\n' ' ' | sed -nE 's/.*(^|[;&|[:space:]])git[[:space:]]+-C[[:space:]]*("[^"]+"|'\''[^'\'']+'\''|[^[:space:]]+).*/\2/p' | head -1)
+  if [ -n "$d" ]; then
+    d=$(_hook_resolve_dir "$d" "$cwd") && { printf '%s' "$d"; return 0; }
+    printf '%s' "$cwd"; return 0
+  fi
+  rest=$(printf '%s' "$cmd" | tr '\n' ';')
+  while :; do
+    d=$(printf '%s' "$rest" | sed -nE 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;).*/\1/p')
+    [ -n "$d" ] || break
+    rest=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;)//')
+    d=$(_hook_resolve_dir "$d" "${last:-$cwd}") || { last=""; break; }
+    last="$d"
+  done
+  printf '%s' "${last:-$cwd}"
+}
+# True only inside a WORK TREE: inside a .git directory `rev-parse` prints
+# "false" with exit 0, which must not count.
+hook_in_git_repo() { [ "$(git -C "${1:-.}" rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; }
+# hook_work_tree_of <dir>: the work tree for a directory INSIDE a .git dir
+# (`cd repo/.git && git push` still pushes); prints nothing otherwise.
+hook_work_tree_of() {
+  local d="${1:-.}" g
+  [ "$(git -C "$d" rev-parse --is-inside-git-dir 2>/dev/null)" = true ] || { printf ''; return 1; }
+  g=$(git -C "$d" rev-parse --absolute-git-dir 2>/dev/null) || { printf ''; return 1; }
+  case "$g" in
+    */.git) printf '%s' "${g%/.git}" ;;
+    */.git/worktrees/*) [ -r "$g/gitdir" ] && printf '%s' "$(dirname "$(cat "$g/gitdir" 2>/dev/null)")" ;;
+    *) printf '' ;;
+  esac
+}
 hook_repo_root()   { git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null; }
 hook_branch()      { git -C "${1:-.}" symbolic-ref --short -q HEAD 2>/dev/null; }
 # The shared .git dir (the main checkout's) — its info/exclude covers every worktree.
@@ -209,7 +261,7 @@ hook_run_capped() {
 # The machine-local mapping (never committed) lives in
 # ~/.config/agent-identity.env — see config/agent-identity.env.example. Without
 # it every zone helper answers "unknown"/"" and identity hooks no-op.
-AGENT_IDENTITY_ENV="${AGENT_IDENTITY_ENV:-$HOME/.config/agent-identity.env}"
+AGENT_IDENTITY_ENV="${AGENT_IDENTITY_ENV:-${HOME:-}/.config/agent-identity.env}"
 _hook_identity_state=""   # "" = not tried yet | ok | missing
 hook_identity_available() {
   if [ -z "$_hook_identity_state" ]; then

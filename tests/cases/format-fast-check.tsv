@@ -1,0 +1,25 @@
+# expect	cwd	input	note	[requires]
+# Edit hook: `input` is the edited file's path. The fixtures ship no formatter
+# config and no .py/.ts/.rs/.go files, so every fixture case is nocontext; the
+# ruff rc-1 (findings → context) vs rc-2 (crash → nocontext) split is exercised
+# by hand against a scratch repo (see the port report) because cases can only
+# name paths, not create them.
+nocontext	$REPO	$REPO/README.md	happy path: markdown in repo, no formatter configured
+nocontext	$T/notrepo	$REPO/README.md	non-repo cwd; root comes from the file's dir, not cwd
+nocontext	$WT	$WT/README.md	worktree: file in $WT, cwd $WT
+nocontext	$REPO	$WT/README.md	worktree file from cwd=$REPO (CLAUDE_PROJECT_DIR=$REPO): root from file's dir
+nocontext	$REPO	$REPO/.plans/pending.md	untracked scratch file, non-code
+nocontext	$WT	$WT/.plans/approved.approved	unknown extension is ignored
+nocontext	$REPO	$T/attrib-msg.txt	x.txt-style non-code path outside any repo
+nocontext	$T/notrepo	$T/notrepo	a directory, not a file
+nocontext	$T/notrepo	$T/nonexistent.py	nonexistent python file
+nocontext	$REPO	$REPO/nonexistent.py	nonexistent python file inside repo (no ruff/black config)
+nocontext	$REPO	$REPO/nonexistent.ts	no node_modules/.bin/prettier in repo
+nocontext	$REPO	$REPO/nonexistent.rs	no Cargo.toml in repo
+nocontext	$REPO	$REPO/nonexistent.go	go file that does not exist
+nocontext	$REPO	~/nonexistent-agent-hooks-format.py	tilde path is not expanded (as in the originals) and is not a file
+nocontext	$REPO	-	dash placeholder is not a file
+nocontext	$REPO	git -C $WT status	git -C command text as a path is not a file
+nocontext	$REPO	cd $WT && ruff check x.py	cd-prefixed command text as a path is not a file
+nocontext	$REPO	echo 'import os' > $REPO/x.py	quoted-text command as a path is not a file
+nocontext	$REPO	cat <<'EOF' > $REPO/x.py\nimport os\nEOF	heredoc command as a path is not a file

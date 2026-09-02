@@ -228,6 +228,7 @@ hook_zones()    { hook_identity_available && printf '%s' "${ZONES}"; }
 hook_zone_var() {
   local v="ZONE_${1-}_${2-}"
   case "$v" in *[!A-Za-z0-9_]*|'') printf ''; return 0 ;; esac
+  hook_identity_available || { printf ''; return 0; }
   eval "printf '%s' \"\${$v:-}\""
 }
 # hook_zone_for_path <path> → zone name, or "unknown"

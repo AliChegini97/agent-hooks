@@ -112,3 +112,5 @@ allow	$T/zoneA/repoA	echo GH_CONFIG_DIR=/tmp/somewhere	assignment text as an ech
 deny	$T/zoneA/repoA	echo GH_CONFIG_DIR=$T/gh-B	…but naming the other zone's gh dir is still a mention of its identity file
 allow	$T/zoneA/repoA	git --git-dir .git config user.email	git-dir space form read
 deny	$T/zoneA/repoA	git --git-dir .git config user.email x@y	git-dir space form write
+allow	$T/zoneA/repoA	printf '%s\n' 'writes `export GH_CONFIG_DIR=/x` for you' > body.md	assignment text after a backtick inside quotes is text
+allow	$T/zoneA/repoA	git commit -m "note: GH_TOKEN=... is denied by the guard"	assignment text in a commit message

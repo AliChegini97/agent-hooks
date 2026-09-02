@@ -106,7 +106,9 @@ check_one() {   # $1 command text (the command itself, or a nested shell body)
   if printf '%s' "$view" | grep -Eiq "${B}${BIN}git[[:space:]]+${FLAGS}(remote[[:space:]]+(set-url|add)|push|fetch|pull)[[:space:]]+[^;&|]*${HT}"; then
     deny "Blocked: an HTTPS github.com remote or push URL would use keychain credentials (a different identity). Keep origin on SSH (git@github.com:…)."
   fi
-  if printf '%s' "$view" | grep -Eq "${ENVP}GH_CONFIG_DIR="; then
+  # Detect on the quote-emptied view (assignment text inside quotes is text);
+  # read the value from the raw view.
+  if printf '%s' "$code" | grep -Eq "${ENVP}GH_CONFIG_DIR="; then
     val=$(printf '%s' "$view" | grep -oE 'GH_CONFIG_DIR=("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:];&|]*)' | head -1 | sed -E 's/^GH_CONFIG_DIR=//')
     val=${val#\"}; val=${val%\"}; val=${val#\'}; val=${val%\'}
     case "$val" in '$HOME/'*) val="${HOME:-}/${val#\$HOME/}" ;; '${HOME}/'*) val="${HOME:-}/${val#\$\{HOME\}/}" ;; esac

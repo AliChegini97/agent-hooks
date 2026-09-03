@@ -1,0 +1,25 @@
+# expect	cwd	input	note      — zones A=$T/zoneA, B=$T/zoneB; $REPO is outside both
+allow	$T/zoneA/repoA	git worktree add ../repoA-wt/x -b x	sibling inside the tree
+allow	$T/zoneA/repoA	git worktree add .claude/worktrees/x	agent-managed dir inside the tree
+allow	$T/zoneA/repoA	git worktree add -b feat ../wt/feat	-b before the path
+allow	$T/zoneA/repoA	git worktree add --detach ../wt/d	--detach before the path
+allow	$T/zoneA/repoA	git worktree add "$T/zoneA/with space/x"	quoted path in the tree
+deny	$T/zoneA/repoA	git worktree add /tmp/x -b x	outside every tree
+deny	$T/zoneA/repoA	git worktree add $T/zoneB/x	other tree
+deny	$T/zoneA/repoA	git worktree add ~/.cursor/worktrees/x	under ~/.cursor
+deny	$T/zoneA/repoA	cd $T/zoneA/repoA && git worktree add /tmp/x	cd prefix, target outside
+deny	$T/zoneA/repoA	git -C $T/zoneA/repoA worktree add /tmp/x	-C form, target outside
+allow	$T/zoneA/repoA	git worktree list	not an add
+allow	$T/zoneA/repoA	git worktree remove /tmp/x	not an add
+allow	$T/zoneA/repoA	git worktree prune	not an add
+allow	$T/zoneA/repoA	echo "git worktree add /tmp/x"	quoted text
+allow	$REPO	git worktree add /tmp/x	repo outside the trees: no policy
+allow	$T/zoneA/repoA	git clone git@github.com:x/y.git	clone into cwd (zone A)
+allow	$T/zoneA/repoA	git clone --depth 1 git@github.com:x/y.git	clone with an option that takes a value
+allow	$T/zoneA/repoA	git clone git@github.com:x/y.git $T/zoneA/y2	explicit dir in zone A
+allow	$T/zoneA/repoA	git clone https://github.com/x/y ../y3	relative dir in zone A
+deny	$T/zoneA/repoA	git clone git@github.com:x/y.git /tmp/y	clone outside every tree
+deny	$T/zoneA/repoA	git clone git@github.com:x/y.git $T/zoneB/y	clone into the other tree
+deny	$T/notrepo	git clone git@github.com:x/y.git	clone while outside every tree lands outside every tree
+allow	$T/zoneA/repoA	git clone	no url: nothing to judge
+allow	$T/zoneA/repoA	git pull	not a clone

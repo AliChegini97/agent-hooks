@@ -52,7 +52,7 @@ EOF
 setup
 
 # ---------------------------------------------------------------- hook kinds
-# kind: shell | read | edit | stop | session | pretool
+# kind: shell | read | edit | stop | session | pretool | toolpath
 # platforms: which adapters exist for the hook (claude, cursor, or both)
 kind_of() {
   case "$1" in
@@ -62,6 +62,7 @@ kind_of() {
     secrets-guard|identity-read-guard) echo read ;;
     identity-env) echo session-env ;;
     identity-rewrite) echo pretool ;;
+    tool-path-guard) echo toolpath ;;
     *) echo shell ;;
   esac
 }
@@ -80,6 +81,7 @@ run_claude() {   # hook kind cwd input
     edit)    payload=$(jq -cn --arg f "$in" --arg d "$cwd" '{hook_event_name:"PostToolUse",tool_name:"Write",tool_input:{file_path:$f},tool_output:"",cwd:$d}') ;;
     stop)    payload=$(jq -cn --arg d "$cwd" '{hook_event_name:"Stop",stop_hook_active:false,cwd:$d}') ;;
     session|session-env) payload=$(jq -cn --arg s "$in" --arg d "$cwd" '{hook_event_name:"SessionStart",source:$s,cwd:$d}') ;;
+    toolpath) echo n/a; return ;;
   esac
   # CLAUDE_PROJECT_DIR deliberately points at the MAIN repo so worktree cases
   # prove the adapter reads cwd (F03).
@@ -114,6 +116,10 @@ run_cursor() {   # hook kind cwd input
     stop)    payload=$(jq -cn --arg d "$cwd" '{hook_event_name:"stop",status:"completed",loop_count:0,cwd:"",workspace_roots:[$d]}') ;;
     session) payload=$(jq -cn --arg s "$in" --arg d "$cwd" '{hook_event_name:"sessionStart",source:$s,cwd:"",workspace_roots:[$d]}') ;;
     session-env) echo n/a; return ;;
+    toolpath)   # input: "<Tool>[@field] <path>"
+      local tool="${in%% *}" f="${in#* }" field=file_path
+      case "$tool" in *@*) field="${tool#*@}"; tool="${tool%%@*}" ;; esac
+      payload=$(jq -cn --arg t "$tool" --arg k "$field" --arg f "$f" --arg d "$cwd" '{hook_event_name:"preToolUse",tool_name:$t,tool_input:{($k):$f},cwd:"",workspace_roots:[$d]}') ;;
   esac
   out=$(printf '%s' "$payload" | bash "$adapter" 2>"$T/err"); rc=$?
   printf 'rc=%s stdout=%s stderr=%s' "$rc" "$out" "$(cat "$T/err")" > "$T/raw-last"
@@ -122,7 +128,7 @@ run_cursor() {   # hook kind cwd input
       local p u; p=$(printf '%s' "$out" | jq -r '.permission // empty' 2>/dev/null)
       u=$(printf '%s' "$out" | jq -r '.updated_input.command // empty' 2>/dev/null)
       [ -n "$u" ] && echo rewrite || echo "${p:-allow}" ;;
-    shell|read)
+    shell|read|toolpath)
       local p; p=$(printf '%s' "$out" | jq -r '.permission // empty' 2>/dev/null); echo "${p:-allow}" ;;
     edit|session)
       local c; c=$(printf '%s' "$out" | jq -r '.additional_context // empty' 2>/dev/null); [ -n "$c" ] && echo context || echo nocontext ;;

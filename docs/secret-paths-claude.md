@@ -30,6 +30,40 @@ comments dropped):
 grep -Ev '^[[:space:]]*(#|!|$)' config/secret-paths.txt | sed 's/.*/"Read(&)",/'
 ```
 
+## Write side: `Edit(...)` mirror
+
+Cursor's `tool-path-guard` (preToolUse, `core/tool-path.sh`) denies editor
+writes and deletes to credential stores and to the identity files of every
+zone, and content searches (Grep) rooted above a protected directory. Claude
+mirrors the write half with `Edit(...)` deny rules — they govern Edit, Write,
+MultiEdit and NotebookEdit — while `Read(...)` rules already govern Grep, Glob
+and LS. The `**/.env*` entries are deliberately absent: an agent may create or
+edit a `.env` file (reading one stays denied), matching the Cursor core.
+
+```json
+"Edit(~/.ssh/**)",
+"Edit(~/.aws/**)",
+"Edit(~/.config/gh*/**)",
+"Edit(~/.netrc)",
+"Edit(~/.docker/config.json)",
+"Edit(~/.kube/**)",
+"Edit(~/.claude/.credentials.json)",
+"Edit(~/.claude.json)",
+"Edit(~/.codex/auth.json)",
+"Edit(~/.npmrc)",
+"Edit(~/.pypirc)",
+"Edit(~/.gitconfig)",
+"Edit(~/.gitconfig-*)"
+```
+
+Regenerate (home-directory entries only, plus the two gitconfig rules, which
+stand in for the machine's `ZONE_*_GITCONFIG` fragments):
+
+```bash
+grep -Ev '^[[:space:]]*(#|!|$)' config/secret-paths.txt | grep -v '^\*\*/' | sed 's/.*/"Edit(&)",/'
+printf '"Edit(~/.gitconfig)",\n"Edit(~/.gitconfig-*)"\n'
+```
+
 ## Mapping notes
 
 | `secret-paths.txt` | Claude rule | Cursor core |

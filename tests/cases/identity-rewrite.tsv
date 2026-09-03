@@ -13,4 +13,13 @@ allow	$REPO	gh pr list	fixture repo is outside the zones
 allow	$T/zoneA/repoA	cd $T/zoneB/repoB && gh pr list	target in another tree: no rewrite (the guard denies it)
 rewrite	$T/zoneA/repoA	cd $T/zoneA/sub && gh pr list	target in the same tree: rewritten
 rewrite	$T/zoneA/repoA	gh pr list # GH_CONFIG_DIR=	a comment does not count as "already set"
-allow	$T/zoneA/repoA	echo a\ngh pr list	multi-line commands are never rewritten
+rewrite	$T/zoneA/repoA	echo a\ngh pr list	multi-line: gh on a later line is rewritten (one record per line)
+rewrite	$T/zoneA/repoA	git push -u origin HEAD\ngh pr create --fill	multi-line push-then-pr
+allow	$T/zoneA/repoA	git status\nexport GH_CONFIG_DIR=$T/gh-A; gh pr list	multi-line, already exported on a later line
+allow	$T/zoneA/repoA	cd $T/zoneB/repoB\ngh pr list	multi-line cd into another tree: no rewrite
+rewrite	$T/zoneA/repoA	bash -c "gh pr list"	nested sh -c body invokes gh
+rewrite	$T/zoneA/repoA	sh -c 'gh pr view 1'	nested single-quoted body
+rewrite	$T/zoneA/repoA	eval "gh pr view 1"	nested eval body invokes gh
+allow	$T/zoneA/repoA	bash -c "echo hi"	nested body without gh
+allow	$T/zoneA/repoA	cd $T/zoneB/repoB && bash -c "gh pr list"	nested gh targeting another tree: no rewrite
+allow	$T/zoneA/repoA	./scripts/release.sh	a script that calls gh internally is not visible here

@@ -37,7 +37,7 @@ Output is TAB-separated `key<TAB>value` lines on stdout:
 |---|---|---|
 | `decision` | `allow` \| `deny` \| `ask` (missing = allow) | permission hooks |
 | `reason` | one line shown to the user and the model | permission hooks |
-| `updated_command` | rewritten command (adapter emits `updatedInput` / `updated_input`) | permission hooks |
+| `updated_command` | rewritten command (adapter emits `updatedInput` / `updated_input`); repeatable — one record per line of a multi-line command, joined in order | permission hooks |
 | `context` | text for the model (repeatable) | session-start, post-edit |
 | `env` | `KEY=VALUE` (repeatable) | session-start |
 | `followup` | one-shot follow-up message | stop |
@@ -100,6 +100,10 @@ Platform facts the adapters encode (do not re-derive):
   a decision on every path.
 - Claude's `Read(...)` permission-deny rules also cover `cat`/`head`/`sed` of
   those paths from Bash; Cursor's `beforeReadFile` does not.
+  Cursor's `beforeReadFile` also fires for the Read tool only — Grep, ListDir
+  and the write tools never reach it — so `tool-path-guard` (preToolUse, every
+  non-Shell tool) applies the same list plus the zones' identity files to the
+  tool_input's path field (core/tool-path.sh).
 
 ## Fail-open by design
 

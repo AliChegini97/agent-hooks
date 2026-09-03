@@ -15,12 +15,14 @@
 # env line to CLAUDE_ENV_FILE (docs: available to SessionStart, Setup,
 # CwdChanged and FileChanged hooks; sourced into subsequent Bash commands).
 # Cursor: sessionStart `env` reaches hook processes only, so the Cursor side is
-# a preToolUse rewrite (adapters/cursor/identity-rewrite.sh): a single-line
-# command that invokes gh becomes `export GH_CONFIG_DIR=<dir>; <cmd>` — only
-# when the command's TARGET directory (`cd <dir> && gh …`) is in the same tree
-# as the session; otherwise nothing, and the identity guard decides.
-# Multi-line commands are never rewritten (the protocol line is single-line);
-# gh then runs logged out, which is the fail-closed default.
+# a preToolUse rewrite (adapters/cursor/identity-rewrite.sh): a command that
+# invokes gh — directly, on any line, or inside a one-level `sh -c`/`eval`/
+# `ssh` body — becomes `export GH_CONFIG_DIR=<dir>; <cmd>`, only when the
+# command's TARGET directory (`cd <dir> && gh …`) is in the same tree as the
+# session; otherwise nothing, and the identity guard decides. Multi-line
+# commands are emitted as one updated_command record per line (CONTRACT.md).
+# A script that calls gh internally (`./release.sh`) is not rewritten: gh then
+# runs logged out, the fail-closed default.
 # Input: HOOK_CWD, HOOK_EVENT (SessionStart | CwdChanged | preToolUse | …),
 #        HOOK_COMMAND (rewrite only). Output: core protocol (docs/CONTRACT.md).
 set -u
@@ -37,10 +39,10 @@ zone_dir() {   # $1 zone → gh config dir if it exists, else ""
 case "$event" in
   preToolUse|beforeShellExecution)
     [ -n "$cmd" ] || exit 0
-    nl=$'\n'
-    case "$cmd" in *"$nl"*) exit 0 ;; esac
     code=$(hook_code_only "$cmd")
-    hook_cmd_matches "$code" '(direnv[[:space:]]+exec[[:space:]]+[^[:space:]]+[[:space:]]+)?gh' || exit 0
+    nested=$(hook_shell_bodies "$cmd" | while IFS= read -r b; do hook_code_only "$b"; printf '\n'; done)
+    gh_re='(direnv[[:space:]]+exec[[:space:]]+[^[:space:]]+[[:space:]]+)?gh'
+    hook_cmd_matches "$code" "$gh_re" || hook_cmd_matches "$nested" "$gh_re" || exit 0
     printf '%s' "$code" | grep -Eq '(^|[;&|[:space:]])(export[[:space:]]+)?GH_CONFIG_DIR=' && exit 0
     # Rewrite only when the command's target directory is in the SAME tree as
     # the session; `cd <other tree> && gh …` gets no identity here and the
@@ -48,7 +50,7 @@ case "$event" in
     tz=$(hook_zone_for_path "$(hook_target_dir "$cmd" "$cwd")")
     [ "$tz" != unknown ] && [ "$tz" = "$(hook_zone_for_path "$cwd")" ] || exit 0
     dir=$(zone_dir "$tz"); [ -n "$dir" ] || exit 0
-    printf 'updated_command\texport GH_CONFIG_DIR=%q; %s\n' "$dir" "$cmd"
+    printf 'export GH_CONFIG_DIR=%q; %s\n' "$dir" "$cmd" | awk '{ print "updated_command\t" $0 }'
     printf 'env\tGH_CONFIG_DIR=%s\n' "$dir"
     exit 0
     ;;

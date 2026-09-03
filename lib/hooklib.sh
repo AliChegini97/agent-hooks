@@ -78,6 +78,13 @@ hook_source() {
   printf '%s' "$s"
 }
 hook_tool_name() { hook_json '.tool_name // empty'; }
+# Path-typed field of a tool_input (Cursor: Read/Grep send file_path; others
+# path / target_file / target_path / directory) — first non-empty string.
+hook_tool_path() {
+  local f; f=$(hook_json '(.tool_input // {}) | [.file_path, .path, .target_file, .target_path, .directory] | map(select(type == "string" and . != "")) | first // empty')
+  [ -n "$f" ] || f=$(hook_json '.file_path // empty')
+  printf '%s' "$f"
+}
 hook_tool_input_json() { hook_json '.tool_input // {}'; }
 
 # ============================================================================ paths
@@ -389,7 +396,8 @@ hook_other_zones() { local z; for z in $(hook_zones); do [ "$z" = "${1-}" ] || p
 # key/value lines (see docs/CONTRACT.md):
 #   decision<TAB>allow|deny|ask     reason<TAB>one line
 #   context<TAB>text (repeatable)   env<TAB>KEY=VALUE (repeatable)
-#   followup<TAB>text               updated_command<TAB>rewritten command
+#   followup<TAB>text               updated_command<TAB>rewritten command (repeatable:
+#                                   one record per line, joined in order)
 # No decision line means allow. Cores exit 0; adapters treat failure as allow.
 hook_core() {
   local core="$AGENT_HOOKS_ROOT/core/${1}.sh"
@@ -414,7 +422,7 @@ _hook_json_str() {
 # PreToolUse: JSON decision — allow (optionally with updatedInput), deny, ask.
 claude_emit_pretool() {
   local res="${1-}" dec reason upd
-  dec=$(hook_decision "$res"); reason=$(hook_reason "$res"); upd=$(hook_field "$res" updated_command | head -1)
+  dec=$(hook_decision "$res"); reason=$(hook_reason "$res"); upd=$(hook_field "$res" updated_command)
   case "$dec" in deny|ask) [ -n "$reason" ] || reason="hook: malformed or missing decision from the core" ;; esac
   case "$dec" in
     deny|ask)
@@ -458,7 +466,7 @@ claude_emit_session() {
 #   {permission, user_message, agent_message[, updated_input]}
 cursor_emit_permission() {   # $1 result, $2 (optional) tool_input JSON to rewrite (preToolUse only)
   local res="${1-}" base="${2-}" dec reason upd
-  dec=$(hook_decision "$res"); reason=$(hook_reason "$res"); upd=$(hook_field "$res" updated_command | head -1)
+  dec=$(hook_decision "$res"); reason=$(hook_reason "$res"); upd=$(hook_field "$res" updated_command)
   case "$dec" in deny|ask) [ -n "$reason" ] || reason="hook: malformed or missing decision from the core" ;; esac
   case "$dec" in
     deny|ask)

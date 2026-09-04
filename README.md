@@ -18,6 +18,26 @@ docs/CONTRACT.md          the core/adapter protocol and the platform facts it en
 Hook *registration* stays in the starters — `claude-code-starter/settings.json`
 and `cursor-starter/hooks.json` reference these adapters by file name.
 
+## Rules
+
+| Core | Claude Code adapter | Cursor adapter | Rule |
+|---|---|---|---|
+| `snapshot` | `session-context` (SessionStart) | `session-context` (sessionStart) | repo snapshot; fetch + starter-drift line on startup only |
+| `identity-env` | `identity-env` (SessionStart + CwdChanged → `CLAUDE_ENV_FILE`) | `identity-rewrite` (preToolUse Shell) | `gh` uses the identity tree's `GH_CONFIG_DIR` |
+| `attribution` | `attribution-veto` | `attribution-veto` | no AI attribution in commit/PR text (`config/attribution-markers.txt`) |
+| `scratch` | `scratch-guard` | `scratch-guard` | `.plans/` and `.review/` never staged; git excludes kept |
+| `gate` | `gate-guard` | `gate-guard` | SHIP GATE: no push/PR without `.plans/<issue>.approved` |
+| `identity` | `identity-guard` | `identity-guard` | no `gh auth` mutation, identity-config writes, HTTPS remotes, other tree's identity files |
+| `secrets-shell` | `secrets-shell-guard` | `secrets-shell-guard` | credential paths in commands, `sudo`, keychain readers; `.env*` asks |
+| `secrets-read` | — (`Read(...)` deny mirror, `docs/secret-paths-claude.md`) | `secrets-guard` (beforeReadFile) | credential paths (`config/secret-paths.txt`) |
+| `tool-path` | — (`Read`/`Edit` deny mirror) | `tool-path-guard` (preToolUse, non-Shell tools) | editor/search tools over credential paths and identity files |
+| `worktree` | `worktree-guard` | `worktree-guard` | worktrees and clones stay in their identity tree |
+| `format` | `format-fast-check` (PostToolUse) | `format-fast-check` (afterFileEdit) | repo-native formatter + fast lint |
+| `retro` | `retro-nag` (Stop) | `retro-nag` (stop) | one retro reminder per shipped issue |
+
+All PreToolUse/beforeShellExecution guards are registered `failClosed` in Cursor
+except `scratch-guard` (it asks). Every adapter allows on internal error.
+
 ## Install
 
 ```bash

@@ -4,7 +4,9 @@
 # can rewrite a command, so this is how gh gets the tree's GH_CONFIG_DIR in
 # Cursor: `gh …` becomes `export GH_CONFIG_DIR=<zone dir>; gh …`. Non-Shell
 # tools, non-gh commands, commands that already set GH_CONFIG_DIR, and
-# directories outside every zone pass through untouched.
+# directories outside every zone pass through untouched. The zone dir lives
+# under ~/.config/gh*, a credential path; core/secrets-shell.sh (which runs
+# next, on beforeShellExecution) exempts exactly this assignment.
 set -u
 _self="${BASH_SOURCE[0]}"; while [ -L "$_self" ]; do _t=$(readlink "$_self"); case "$_t" in /*) _self="$_t" ;; *) _self="$(dirname "$_self")/$_t" ;; esac; done
 . "$(cd "$(dirname "$_self")/../.." && pwd)/lib/hooklib.sh" || { printf '{"permission":"allow"}\n'; exit 0; }

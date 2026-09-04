@@ -1,4 +1,4 @@
-# expect	cwd	input	note      — zones: A=$T/zoneA (gh $T/gh-A, gitconfig $T/.gitconfig-A, key $T/.ssh/id_A), B likewise
+# expect	cwd	input	note      — zones: A=$T/zoneA (gh $T/home/.config/gh-A, gitconfig $T/.gitconfig-A, key $T/.ssh/id_A), B likewise
 # --- gh auth
 deny	$T/zoneA/repoA	gh auth login	login
 deny	$T/zoneA/repoA	gh auth switch -u other	switch
@@ -42,21 +42,21 @@ deny	$T/zoneA/repoA	git remote add upstream https://github.com/x/y	https remote 
 allow	$T/zoneA/repoA	git remote set-url origin git@github.com:x/y.git	ssh remote
 allow	$T/zoneA/repoA	git remote -v	read remotes
 # --- GH_CONFIG_DIR
-allow	$T/zoneA/repoA	GH_CONFIG_DIR=$T/gh-A gh pr list	own zone's dir
-deny	$T/zoneA/repoA	GH_CONFIG_DIR=$T/gh-B gh pr list	other zone's dir
+allow	$T/zoneA/repoA	GH_CONFIG_DIR=$T/home/.config/gh-A gh pr list	own zone's dir
+deny	$T/zoneA/repoA	GH_CONFIG_DIR=$T/home/.config/gh-B gh pr list	other zone's dir
 deny	$T/zoneA/repoA	export GH_CONFIG_DIR=/tmp/gh; gh pr list	arbitrary dir
-deny	$T/notrepo	GH_CONFIG_DIR=$T/gh-A gh pr list	outside every tree: no identity at all
+deny	$T/notrepo	GH_CONFIG_DIR=$T/home/.config/gh-A gh pr list	outside every tree: no identity at all
 # --- other zones' files and trees
 deny	$T/zoneA/repoA	cat $T/.gitconfig-B	other gitconfig
-deny	$T/zoneA/repoA	ls $T/gh-B/	other gh dir
-deny	$T/zoneA/repoA	cp $T/gh-B/hosts.yml /tmp/	other gh dir file
+deny	$T/zoneA/repoA	ls $T/home/.config/gh-B/	other gh dir
+deny	$T/zoneA/repoA	cp $T/home/.config/gh-B/hosts.yml /tmp/	other gh dir file
 deny	$T/zoneA/repoA	ssh -i $T/.ssh/id_B git@github.com	other key
 deny	$T/zoneA/repoA	cat $T/.ssh/id_B.pub	other pubkey
 allow	$T/zoneA/repoA	cat $T/.gitconfig-A	own identity file (the secrets guard, not this one, covers keys)
 allow	$T/zoneA/repoA	ls $T/zoneB	visiting the other tree is not an identity file
 deny	$T/zoneA/repoA	direnv exec $T/zoneB gh pr list	direnv into the other tree
 allow	$T/zoneA/repoA	direnv exec $T/zoneA gh pr list	direnv into own tree
-deny	$T/notrepo	cat $T/gh-A/hosts.yml	unknown zone: every identity file is off limits
+deny	$T/notrepo	cat $T/home/.config/gh-A/hosts.yml	unknown zone: every identity file is off limits
 deny	$T/notrepo	direnv exec $T/zoneA gh pr list	unknown zone: no direnv into any tree
 allow	$T/notrepo	git status	unknown zone, harmless command
 allow	$T/zoneA/repoA	git worktree list	not an identity command
@@ -109,7 +109,7 @@ deny	$T/zoneA/repoA	source $T/zoneB/.envrc; gh pr list	sourcing the other tree's
 deny	$T/zoneA/repoA	. $T/zoneB/.envrc	dot-sourcing the other tree's envrc
 allow	$T/zoneA/repoA	grep GH_TOKEN= .env	assignment text as a grep pattern
 allow	$T/zoneA/repoA	echo GH_CONFIG_DIR=/tmp/somewhere	assignment text as an echo argument
-deny	$T/zoneA/repoA	echo GH_CONFIG_DIR=$T/gh-B	…but naming the other zone's gh dir is still a mention of its identity file
+deny	$T/zoneA/repoA	echo GH_CONFIG_DIR=$T/home/.config/gh-B	…but naming the other zone's gh dir is still a mention of its identity file
 allow	$T/zoneA/repoA	git --git-dir .git config user.email	git-dir space form read
 deny	$T/zoneA/repoA	git --git-dir .git config user.email x@y	git-dir space form write
 allow	$T/zoneA/repoA	printf '%s\n' 'writes `export GH_CONFIG_DIR=/x` for you' > body.md	assignment text after a backtick inside quotes is text

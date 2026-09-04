@@ -129,3 +129,11 @@ expect	cwd	input	note	[requires]
 `input` is the command (shell hooks), file path (read/edit hooks), source (session)
 or `-` (stop). `requires` names a binary the case needs (e.g. `ruff`); the case is
 skipped when it is absent.
+
+`$HOME` is redirected to `$T/home` for the whole run, so `~/…` entries of
+`config/secret-paths.txt` resolve inside the fixture and never touch the real
+home. The identity fixture (`$AGENT_IDENTITY_ENV`) defines zones `A` and `B`
+rooted at `$T/zoneA` and `$T/zoneB`, with gh config dirs at
+`$T/home/.config/gh-A` and `gh-B` — under `~/.config/gh*` exactly as on the
+machine, so a case can exercise the credential list and the identity zones
+against the same path.

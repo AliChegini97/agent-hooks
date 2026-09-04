@@ -11,6 +11,10 @@ T=$(mktemp -d "${TMPDIR:-/tmp}/agent-hooks-test.XXXXXX")
 trap 'rm -rf "$T"' EXIT
 T=$(cd "$T" && pwd -P)   # canonical: /var → /private/var on macOS
 export T
+# $HOME points into the fixture: the credential list is written in `~/…`
+# terms, and the zones' gh config dirs must live under ~/.config/gh* exactly
+# as on the real machine (identity-rewrite's prefix vs secrets-shell).
+export HOME="$T/home"; mkdir -p "$HOME/.ssh" "$HOME/.aws" "$HOME/.config/gh-A" "$HOME/.config/gh-B"
 # Per-run identity fixture so concurrent test runs never share state.
 export AGENT_IDENTITY_ENV="$T/identity.env"
 
@@ -30,18 +34,18 @@ setup() {
   mkdir -p "$T/notrepo" "$T/proj/sub" "$T/x" "$T/zoneA/sub"
   : > "$T/proj/.env"; : > "$T/proj/.env.local"; : > "$T/proj/.env.example"; : > "$T/proj/sub/.env.production"; : > "$T/x/.envrc"
   : > "$REPO/.env.local"; : > "$REPO/.env.example"
-  # identity fixture: two zones under $T
-  mkdir -p "$T/zoneA/repoA" "$T/zoneB/repoB" "$T/gh-A" "$T/gh-B"
+  # identity fixture: two zones under $T, gh config dirs under the fixture $HOME
+  mkdir -p "$T/zoneA/repoA" "$T/zoneB/repoB"
   cat > "$AGENT_IDENTITY_ENV" <<EOF
 ZONES="A B"
 ZONE_A_ROOT="$T/zoneA"
-ZONE_A_GH_CONFIG_DIR="$T/gh-A"
+ZONE_A_GH_CONFIG_DIR="$HOME/.config/gh-A"
 ZONE_A_GITCONFIG="$T/.gitconfig-A"
 ZONE_A_SSH_KEY="$T/.ssh/id_A"
 ZONE_A_EMAIL="a@example.org"
 ZONE_A_GH_USER="userA"
 ZONE_B_ROOT="$T/zoneB"
-ZONE_B_GH_CONFIG_DIR="$T/gh-B"
+ZONE_B_GH_CONFIG_DIR="$HOME/.config/gh-B"
 ZONE_B_GITCONFIG="$T/.gitconfig-B"
 ZONE_B_SSH_KEY="$T/.ssh/id_B"
 ZONE_B_EMAIL="b@example.com"

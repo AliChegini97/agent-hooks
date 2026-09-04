@@ -1,12 +1,12 @@
 # expect	cwd	input	note      — kind toolpath: input is "<Tool>[@field] <path>" (field defaults to file_path); Cursor preToolUse only, Claude n/a (Read/Edit deny mirrors). Zones A/B as in identity-guard.
-deny	$T/zoneA/repoA	Grep $T/gh-B	other zone's gh dir
-deny	$T/zoneA/repoA	Grep $T/gh-B/hosts.yml	file inside the other gh dir
+deny	$T/zoneA/repoA	Grep $T/home/.config/gh-B	other zone's gh dir
+deny	$T/zoneA/repoA	Grep $T/home/.config/gh-B/hosts.yml	file inside the other gh dir
 deny	$T/zoneA/repoA	Read $T/.gitconfig-B	other gitconfig through a path-typed tool
 deny	$T/zoneA/repoA	Grep $T/.ssh/id_B.pub	other pubkey
-deny	$T/zoneA/repoA	Read $T/zoneA/repoA/../../gh-B/hosts.yml	dotdot into the other gh dir
+deny	$T/zoneA/repoA	Read $T/zoneA/repoA/../../home/.config/gh-B/hosts.yml	dotdot into the other gh dir
 allow	$T/zoneA/repoA	Read $T/.gitconfig-A	own gitconfig may be read
 deny	$T/zoneA/repoA	Write $T/.gitconfig-A	own gitconfig may not be written
-deny	$T/zoneA/repoA	Edit $T/gh-A/hosts.yml	own gh dir may not be edited
+deny	$T/zoneA/repoA	Edit $T/home/.config/gh-A/hosts.yml	own gh dir may not be edited
 deny	$T/zoneA/repoA	Delete $T/.ssh/id_A	own key may not be deleted
 deny	$T/zoneA/repoA	StrReplace $T/.gitconfig-B	a replace tool counts as a write
 deny	$T/notrepo	Read $T/.gitconfig-A	outside every tree every zone's files are foreign

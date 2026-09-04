@@ -3,8 +3,8 @@ rewrite	$T/zoneA/repoA	gh pr list	gh gets the zone's GH_CONFIG_DIR
 rewrite	$T/zoneA/repoA	cd sub && gh pr view 1	gh later in the line
 rewrite	$T/zoneB/repoB	gh auth status	zone B
 rewrite	$T/zoneA	gh repo view	tree root itself
-allow	$T/zoneA/repoA	GH_CONFIG_DIR=$T/gh-A gh pr list	already set inline
-allow	$T/zoneA/repoA	export GH_CONFIG_DIR=$T/gh-A; gh pr list	already exported
+allow	$T/zoneA/repoA	GH_CONFIG_DIR=$T/home/.config/gh-A gh pr list	already set inline
+allow	$T/zoneA/repoA	export GH_CONFIG_DIR=$T/home/.config/gh-A; gh pr list	already exported
 allow	$T/zoneA/repoA	git status	not gh
 allow	$T/zoneA/repoA	echo "gh pr list"	quoted text is not a gh command
 allow	$T/zoneA/repoA	ghq list	ghq is not gh
@@ -15,7 +15,7 @@ rewrite	$T/zoneA/repoA	cd $T/zoneA/sub && gh pr list	target in the same tree: re
 rewrite	$T/zoneA/repoA	gh pr list # GH_CONFIG_DIR=	a comment does not count as "already set"
 rewrite	$T/zoneA/repoA	echo a\ngh pr list	multi-line: gh on a later line is rewritten (one record per line)
 rewrite	$T/zoneA/repoA	git push -u origin HEAD\ngh pr create --fill	multi-line push-then-pr
-allow	$T/zoneA/repoA	git status\nexport GH_CONFIG_DIR=$T/gh-A; gh pr list	multi-line, already exported on a later line
+allow	$T/zoneA/repoA	git status\nexport GH_CONFIG_DIR=$T/home/.config/gh-A; gh pr list	multi-line, already exported on a later line
 allow	$T/zoneA/repoA	cd $T/zoneB/repoB\ngh pr list	multi-line cd into another tree: no rewrite
 rewrite	$T/zoneA/repoA	bash -c "gh pr list"	nested sh -c body invokes gh
 rewrite	$T/zoneA/repoA	sh -c 'gh pr view 1'	nested single-quoted body

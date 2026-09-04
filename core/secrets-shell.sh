@@ -13,8 +13,11 @@
 # (batch mode), so the two guards can never disagree about a path.
 # Claude Code's Read(...) deny rules already cover cat/head of denied paths from
 # Bash; this core adds the keychain, sudo, exfiltration-by-argument and glob
-# cases, and gives Cursor a shell guard at all. Not a sandbox: variable
-# indirection and command substitution that build a path are out of scope.
+# cases, and gives Cursor a shell guard at all. One exemption: a GH_CONFIG_DIR
+# assignment whose value is THIS tree's gh config dir (what Cursor's
+# identity-rewrite prepends) is not a path token — the dir itself stays denied.
+# Not a sandbox: variable indirection and command substitution that build a
+# path are out of scope.
 # Input: HOOK_COMMAND, HOOK_CWD. Output: core protocol (docs/CONTRACT.md).
 set -u
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/hooklib.sh"
@@ -76,6 +79,27 @@ expand_glob() {
   done
   printf '%s\n' "$m" | while IFS= read -r m; do [ -n "$m" ] && printf '%s%s\n' "$m" "$suffix"; done
 }
+# Cursor's identity-rewrite prepends `export GH_CONFIG_DIR=<this tree's gh
+# config dir>; ` to every gh command, and that dir lives under ~/.config/gh*, a
+# protected directory. Assigning THIS zone's dir to GH_CONFIG_DIR is identity
+# plumbing, not a read: blank that value (and only that value) before path
+# tokens are taken. The same directory anywhere else in the command is still a
+# token and still denied; any other dir stays a match here, and the identity
+# guard denies GH_CONFIG_DIR pointing anywhere but this zone's dir.
+zone=$(hook_zone_for_path "$cwd"); mine=""
+[ "$zone" != unknown ] && mine=$(hook_realpath_or_raw "$(hook_expand_tilde "$(hook_zone_var "$zone" GH_CONFIG_DIR)")")
+if [ -n "$mine" ]; then
+  while IFS= read -r a; do
+    [ -n "$a" ] || continue
+    v="${a#GH_CONFIG_DIR=}"; v=${v#\"}; v=${v%\"}; v=${v#\'}; v=${v%\'}
+    v=$(printf '%s' "$v" | sed -E 's/\\(.)/\1/g')    # printf %q escapes
+    v=$(expand_home "$v")
+    case "$v" in /*) ;; *) v="$cwd/$v" ;; esac
+    [ "$(hook_realpath_or_raw "$v")" = "$mine" ] && viewhd="${viewhd//"$a"/GH_CONFIG_DIR=}"
+  done <<EOA
+$(printf '%s' "$viewhd" | grep -oE 'GH_CONFIG_DIR=("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:];&|]*)' | sort -u)
+EOA
+fi
 paths="$cwd
 $eff"
 tokens=$(printf '%s' "$viewhd" \

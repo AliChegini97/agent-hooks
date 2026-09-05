@@ -58,6 +58,9 @@ ask	$WT	git -C "$WORKTREE" push	ALI-27: quoted $VAR -C target, approved cwd → 
 ask	$WT	git -C ${WORKTREE} push	ALI-27: ${VAR} -C target → ask
 ask	$WT	git -C `pwd` push	ALI-27: backtick -C target → ask (safe spurious ask; pwd==cwd)
 ask	$WT	git -C $(pwd) push	ALI-27: $(…) -C target → ask (safe spurious ask)
+ask	$WT	git -C "$(dirname "$WORKTREE")" push	ALI-27: command substitution with nested quotes → ask
+ask	$WT	git push; git -C "$WORKTREE" push	ALI-27: every push in a compound command is inspected
+allow	$WT	git -C "$WORKTREE" status; git push	ALI-27: unexpandable -C on a non-publish does not move a later push
 ask	$WT	cd "$WORKTREE" && git push	ALI-27: unexpandable cd hop, approved cwd → ask
 ask	$WT	cd ${WORKTREE} && gh pr create --fill	ALI-27: gh pr create via unexpandable cd prefix → ask
 ask	$WT	cd /tmp && cd $WORKTREE && git push	ALI-27: later cd hop unexpandable → ask

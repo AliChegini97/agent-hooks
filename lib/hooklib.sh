@@ -235,8 +235,12 @@ hook_shell_bodies() {
     | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+|ssh[[:space:]]+([^[:space:]]+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
     | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
 }
-# `git [-C dir] [-c k=v] [-p|-P] [--long-opt[=v]] <sub>` — the dir may be quoted.
-GIT_OPTS_RE='(-[Cc][[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)[[:space:]]+|-[pP][[:space:]]+|--(git-dir|work-tree|namespace|config-env)[[:space:]]+[^[:space:]]+[[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*'
+# `git [-C dir] [-c k=v] [-p|-P] [--long-opt[=v]] <sub>` — the dir may be
+# quoted. A double-quoted dir may contain a command substitution whose body has
+# its own quotes (`"$(dirname "$WT")"`); consume that substitution as one unit
+# instead of mistaking its inner quote for the end of the directory token.
+GIT_DIR_TOKEN_RE='("([^"]|\$\([^)]*\))*"|'\''[^'\'']*'\''|[^[:space:]]+)'
+GIT_OPTS_RE="(-[Cc][[:space:]]*${GIT_DIR_TOKEN_RE}[[:space:]]+|-[pP][[:space:]]+|--(git-dir|work-tree|namespace|config-env)[[:space:]]+[^[:space:]]+[[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*"
 hook_is_git_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "git[[:space:]]+${GIT_OPTS_RE}${2}"; }
 hook_is_gh_subcommand()  { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${2}"; }
 
@@ -283,7 +287,7 @@ hook_target_dir() {
       d=$(_hook_resolve_dir "$d" "$base") || { printf '%s' "$cwd"; return 0; }
       base="$d"
     done <<EOF
-$(printf '%s' "$m" | grep -oE -- '-C[[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)' | sed -E 's/^-C[[:space:]]*//')
+$(printf '%s' "$m" | grep -oE -- "-C[[:space:]]*${GIT_DIR_TOKEN_RE}" | sed -E 's/^-C[[:space:]]*//')
 EOF
     printf '%s' "$base"; return 0
   fi
@@ -329,22 +333,26 @@ _hook_dir_token_unexpandable() {
 # fail-toward-cwd — "unresolvable target ⇒ ask" holds for the top-level
 # `-C`/`cd` shell-expansion case only, not universally.
 hook_target_unexpandable() {
-  local cmd="${1-}" cwd="${2-}" sub="${3-}" view m d rest
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view matches m d rest
   view=$(hook_code_view "$cmd" | tr '\n' ';')
   if [ -n "$sub" ]; then
-    m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null | head -1)
+    matches=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null)
   else
-    m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}" 2>/dev/null | head -1)
+    matches=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}" 2>/dev/null)
   fi
-  if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
-    while IFS= read -r d; do
-      [ -n "$d" ] || continue
-      _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
-    done <<EOF
-$(printf '%s' "$m" | grep -oE -- '-C[[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)' | sed -E 's/^-C[[:space:]]*//')
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
+      while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
+      done <<EOF
+$(printf '%s' "$m" | grep -oE -- "-C[[:space:]]*${GIT_DIR_TOKEN_RE}" | sed -E 's/^-C[[:space:]]*//')
 EOF
-    return 1
-  fi
+    fi
+  done <<EOF
+$matches
+EOF
   rest="$view"
   while :; do
     d=$(printf '%s' "$rest" | sed -nE 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;).*/\1/p')

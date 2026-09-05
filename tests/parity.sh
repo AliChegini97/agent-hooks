@@ -54,9 +54,15 @@ EOF
   export REPO WT
 }
 setup
+# The gh config dir the identity fixture assigns to a directory's zone ("" outside both).
+zone_gh_dir() {
+  local z
+  case "${1-}" in "$T/zoneA"|"$T/zoneA"/*) z=A ;; "$T/zoneB"|"$T/zoneB"/*) z=B ;; *) printf ''; return 0 ;; esac
+  sed -n "s/^ZONE_${z}_GH_CONFIG_DIR=\"\(.*\)\"\$/\1/p" "$AGENT_IDENTITY_ENV"
+}
 
 # ---------------------------------------------------------------- hook kinds
-# kind: shell | read | edit | stop | session | pretool | toolpath
+# kind: shell | read | edit | stop | session | session-env | pretool | toolpath
 # platforms: which adapters exist for the hook (claude, cursor, or both)
 kind_of() {
   case "$1" in
@@ -74,9 +80,9 @@ kind_of() {
 expand() { local s="$1"; s="${s//\$REPO/$REPO}"; s="${s//\$WT/$WT}"; s="${s//\$T/$T}"; printf '%b' "$s"; }
 
 # ---------------------------------------------------------------- runners → normalized outcome
-# Outcomes: allow deny ask context nocontext followup nofollowup n/a
+# Outcomes: allow deny ask context nocontext followup nofollowup rewrite env noenv kept n/a
 run_claude() {   # hook kind cwd input
-  local hook="$1" kind="$2" cwd="$3" in="$4" adapter="$ROOT/adapters/claude/$hook.sh" payload out rc
+  local hook="$1" kind="$2" cwd="$3" in="$4" adapter="$ROOT/adapters/claude/$hook.sh" payload out rc ev evaldir
   [ -f "$adapter" ] || { echo n/a; return; }
   case "$kind" in
     shell)   payload=$(jq -cn --arg c "$in" --arg d "$cwd" '{hook_event_name:"PreToolUse",tool_name:"Bash",tool_input:{command:$c},cwd:$d}') ;;
@@ -84,7 +90,15 @@ run_claude() {   # hook kind cwd input
     read)    payload=$(jq -cn --arg f "$in" --arg d "$cwd" '{hook_event_name:"PreToolUse",tool_name:"Read",tool_input:{file_path:$f},cwd:$d}') ;;
     edit)    payload=$(jq -cn --arg f "$in" --arg d "$cwd" '{hook_event_name:"PostToolUse",tool_name:"Write",tool_input:{file_path:$f},tool_output:"",cwd:$d}') ;;
     stop)    payload=$(jq -cn --arg d "$cwd" '{hook_event_name:"Stop",stop_hook_active:false,cwd:$d}') ;;
-    session|session-env) payload=$(jq -cn --arg s "$in" --arg d "$cwd" '{hook_event_name:"SessionStart",source:$s,cwd:$d}') ;;
+    session) payload=$(jq -cn --arg s "$in" --arg d "$cwd" '{hook_event_name:"SessionStart",source:$s,cwd:$d}') ;;
+    session-env)
+      # input: <source> (SessionStart) | cwdchanged (CwdChanged into cwd), optionally
+      # followed by @<dir>: where the shell really is when the env file is sourced.
+      ev="${in%%@*}"; evaldir="${in#*@}"; [ "$evaldir" != "$in" ] || evaldir="$cwd"
+      case "$ev" in
+        cwdchanged) payload=$(jq -cn --arg o "$REPO" --arg d "$cwd" '{hook_event_name:"CwdChanged",old_cwd:$o,new_cwd:$d,cwd:$d}') ;;
+        *)          payload=$(jq -cn --arg s "$ev" --arg d "$cwd" '{hook_event_name:"SessionStart",source:$s,cwd:$d}') ;;
+      esac ;;
     toolpath) echo n/a; return ;;
   esac
   # CLAUDE_PROJECT_DIR deliberately points at the MAIN repo so worktree cases
@@ -105,7 +119,27 @@ run_claude() {   # hook kind cwd input
     edit)    [ "$rc" = 2 ] && echo context || echo nocontext ;;
     stop)    [ "$rc" = 2 ] && echo followup || echo nofollowup ;;
     session) [ -n "$out" ] && echo context || echo nocontext ;;
-    session-env) grep -q '^export GH_CONFIG_DIR=' "$T/claude-env-$hook.sh" 2>/dev/null && echo env || echo noenv ;;
+    session-env)
+      # Source what the hook wrote from where the shell actually is — Claude Code
+      # resets the shell into the original dir after a `cd` outside the allowed
+      # directories WITHOUT firing CwdChanged, so the file must be right for a
+      # cwd the hook never saw. A sentinel is exported first so "wrote nothing"
+      # (kept: an inherited value survives) differs from "exported empty"
+      # (noenv); env = GH_CONFIG_DIR is that directory's zone dir; anything else
+      # = the wrong identity. Evaluated under bash and, when present, zsh —
+      # Claude Code's Bash tool runs $SHELL — and both must agree.
+      local real want sentinel="$T/inherited" got zgot
+      real=$(cd "$evaldir" 2>/dev/null && pwd -P) || real=""
+      got=$(cd "${real:-$T}" && GH_CONFIG_DIR="$sentinel" bash -c '. "$1" 2>/dev/null; printf "%s" "${GH_CONFIG_DIR-}"' _ "$T/claude-env-$hook.sh")
+      if command -v zsh >/dev/null 2>&1; then
+        zgot=$(cd "${real:-$T}" && GH_CONFIG_DIR="$sentinel" zsh -f -c '. "$1" 2>/dev/null; printf "%s" "${GH_CONFIG_DIR-}"' _ "$T/claude-env-$hook.sh")
+        [ "$zgot" = "$got" ] || { echo "shellmismatch(bash=$got zsh=$zgot)"; return; }
+      fi
+      want=$(zone_gh_dir "$real")
+      if [ "$got" = "$sentinel" ]; then echo kept
+      elif [ -z "$got" ]; then echo noenv
+      elif [ "$got" = "$want" ]; then echo env
+      else echo "wrongenv($got)"; fi ;;
   esac
 }
 run_cursor() {   # hook kind cwd input

@@ -40,6 +40,7 @@ Output is TAB-separated `key<TAB>value` lines on stdout:
 | `updated_command` | rewritten command (adapter emits `updatedInput` / `updated_input`); repeatable — one record per line of a multi-line command, joined in order | permission hooks |
 | `context` | text for the model (repeatable) | session-start, post-edit |
 | `env` | `KEY=VALUE` (repeatable) | session-start |
+| `env_under` | `DIR<TAB>KEY=VALUE` (repeatable; `DIR` = `*` is the fallback): `KEY` takes `VALUE` when the command's physical cwd is under `DIR`, resolved when the env file is sourced | session-start, cwd-change (Claude only) |
 | `followup` | one-shot follow-up message | stop |
 
 Cores **always exit 0** and print nothing on stderr in normal operation. A core
@@ -61,6 +62,17 @@ matching with boundaries (`hook_text_mentions_path`, `hook_path_under`,
 drop anything else, because Claude Code sources `CLAUDE_ENV_FILE` before every
 Bash call. `decision` values other than `allow|deny|ask` are treated as `ask`
 with a "malformed core output" reason so a broken core is visible, not silent.
+
+`env_under` is for a value that depends on where the shell is. Claude Code keeps
+one env file per hook (`setup` < `sessionstart` < `cwdchanged` < `filechanged`,
+then hook index) and splices their concatenation into **every** Bash call's
+command string, so `claude_emit_session` renders the rows as one `case` per key
+on `/bin/pwd -P` (getcwd-based and unshadowable, `builtin pwd -P` as fallback) —
+the first `DIR` the physical cwd is under wins, `*` last — and the value is
+recomputed at the start of each call. That is what survives the silent
+cwd reset (below); a static `env` export written at a CwdChanged cannot. The
+Cursor emitter ignores `env_under` (its sessionStart env never reaches the
+Shell tool).
 
 ## Adapters (`adapters/<platform>/<name>.sh`)
 
@@ -85,12 +97,17 @@ Emitters in `lib/hooklib.sh` do the dialect mapping:
 | permission (pre-tool) | `claude_emit_pretool` → `hookSpecificOutput.permissionDecision` (+`updatedInput`) | `cursor_emit_permission` → `{permission, user_message, agent_message}` (+`updated_input`, preToolUse only) |
 | text for the model after an edit | `claude_emit_block_if … context` → exit 2 + stderr (the only channel) | `cursor_emit_context` → `{additional_context}` |
 | stop-time follow-up | `claude_emit_block_if … followup` → exit 2 + stderr | `cursor_emit_followup` → `{followup_message}` |
-| session start | `claude_emit_session` → stdout context; `env` → appended to `$CLAUDE_ENV_FILE` | `cursor_emit_context` → `{additional_context, env}` |
+| session start / cwd change | `claude_emit_session` → stdout context; `env` → `export` lines and `env_under` → a `case` on `/bin/pwd -P`, appended to `$CLAUDE_ENV_FILE` | `cursor_emit_context` → `{additional_context, env}` (`env_under` ignored) |
 
 Platform facts the adapters encode (do not re-derive):
 
 - Claude's `CLAUDE_PROJECT_DIR` stays at the session's start root inside worktrees
   and after `cd`; stdin `cwd` follows the agent. Always prefer `cwd`.
+- Claude Code resets the shell to the session's original dir after a Bash
+  command leaves it outside the allowed working directories ("Shell cwd was
+  reset to …") **without** firing `CwdChanged` and without clearing the
+  `cwdchanged` env file — while the `cd` itself did fire `CwdChanged` for the
+  outside dir. Anything cwd-dependent in the session env must be `env_under`.
 - Cursor frequently sends `cwd: ""`; `workspace_roots[0]` is the fallback.
 - Cursor's sessionStart `env` reaches later *hook processes only*, never the
   agent's Shell tool. Only a `preToolUse` hook can rewrite a command
@@ -122,13 +139,19 @@ parity mismatch. Case format (TAB-separated, `#` comments, `\n` escapes honoured
 expect	cwd	input	note	[requires]
 ```
 
-`expect` ∈ `allow deny ask context nocontext followup nofollowup`.
+`expect` ∈ `allow deny ask context nocontext followup nofollowup rewrite env noenv kept`.
 `cwd`/`input` may use `$T` (temp root), `$REPO` (main checkout, branch
 `ach/pending` with an unapproved `.plans/pending.md`), `$WT` (worktree on
 `ach/approved` with `.plans/approved.md` + `.plans/approved.approved`, no RETRO).
 `input` is the command (shell hooks), file path (read/edit hooks), source (session)
-or `-` (stop). `requires` names a binary the case needs (e.g. `ruff`); the case is
-skipped when it is absent.
+or `-` (stop). For `session-env` hooks it is `<source>` (SessionStart) or
+`cwdchanged` (CwdChanged into `cwd`), optionally followed by `@<dir>`: the
+directory the shell is really in when the env file is sourced (default `cwd`).
+The file is evaluated under bash and zsh (both must agree) with a sentinel
+exported first: `env` means `GH_CONFIG_DIR` resolves to that directory's zone
+dir, `noenv` that it was exported empty, `kept` that the hook wrote nothing and
+the sentinel survived. `requires` names a binary the case needs (e.g. `ruff`);
+the case is skipped when it is absent.
 
 `$HOME` is redirected to `$T/home` for the whole run, so `~/…` entries of
 `config/secret-paths.txt` resolve inside the fixture and never touch the real

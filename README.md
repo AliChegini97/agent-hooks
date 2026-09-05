@@ -23,7 +23,7 @@ and `cursor-starter/hooks.json` reference these adapters by file name.
 | Core | Claude Code adapter | Cursor adapter | Rule |
 |---|---|---|---|
 | `snapshot` | `session-context` (SessionStart) | `session-context` (sessionStart) | repo snapshot; fetch + starter-drift line on startup only |
-| `identity-env` | `identity-env` (SessionStart + CwdChanged → `CLAUDE_ENV_FILE`) | `identity-rewrite` (preToolUse Shell) | `gh` uses the identity tree's `GH_CONFIG_DIR` |
+| `identity-env` | `identity-env` (SessionStart + CwdChanged → `CLAUDE_ENV_FILE`) | `identity-rewrite` (preToolUse Shell) | `gh` uses the identity tree's `GH_CONFIG_DIR`, resolved from the shell's cwd at every Bash call |
 | `attribution` | `attribution-veto` | `attribution-veto` | no AI attribution in commit/PR text (`config/attribution-markers.txt`) |
 | `scratch` | `scratch-guard` | `scratch-guard` | `.plans/` and `.review/` never staged; git excludes kept |
 | `gate` | `gate-guard` | `gate-guard` | SHIP GATE: no push/PR without `.plans/<issue>.approved` |

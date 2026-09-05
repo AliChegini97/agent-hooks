@@ -1,7 +1,23 @@
-# expect	cwd	input(source)	note      — kind session-env: Claude only (Cursor n/a); env = GH_CONFIG_DIR exported
+# expect	cwd	input	note      — kind session-env: Claude only (Cursor n/a)
+# input: <source> = SessionStart with that source; cwdchanged = CwdChanged into cwd. Either may carry
+# @<dir>: the directory the shell is really in when the env file is sourced (default: cwd). Claude Code
+# resets the shell to the original dir after a `cd` outside the allowed directories WITHOUT a CwdChanged,
+# so the exported identity must follow the shell, not the last cwd the hook saw.
+# env = GH_CONFIG_DIR resolves to that directory's zone dir; noenv = exported empty (logged out);
+# kept = the hook wrote nothing, so a value inherited from the launching shell survives.
 env	$T/zoneA/repoA	startup	zone A repo exports its gh config dir
 env	$T/zoneB/repoB	resume	zone B, any source
 env	$T/zoneA	compact	the tree root itself is in the zone
-noenv	$T/notrepo	startup	outside every tree: gh stays logged out by design
-noenv	$REPO	startup	fixture repo is outside the zones
-noenv	$T/zoneA/nope/../../outside	startup	.. after a missing component does not land inside the zone
+env	$T/zoneA/repoA	startup@$T/zoneB/repoB	the SessionStart table is complete: a shell found in zone B resolves B, not the start zone
+kept	$T/notrepo	startup	outside every tree: nothing written — an inherited value is kept, gh otherwise stays logged out by design
+kept	$REPO	startup	fixture repo is outside the zones
+kept	$T/zoneA/nope/../../outside	startup	.. after a missing component does not land inside the zone
+env	$T/zoneA/repoA	cwdchanged	entering zone A exports its gh config dir
+env	$T/zoneA/repoA	cwdchanged@$T/zoneA/sub	moving within zone A keeps its identity
+noenv	$T/notrepo	cwdchanged	leaving every tree logs gh out — no stale identity carried along
+env	$T/notrepo	cwdchanged@$T/zoneA/repoA	cd outside the trees, shell silently reset into zone A: identity restored
+env	$T/notrepo	cwdchanged@$T/zoneB	silent reset onto zone B's root: B's identity
+noenv	$T/zoneA/repoA	cwdchanged@$T/notrepo	shell silently moved outside every tree: logged out, not zone A
+env	$T/zoneA/repoA	cwdchanged@$T/zoneB/repoB	shell silently moved from zone A to zone B: B's identity, never A's
+noenv	$T/zoneA/repoA	startup@$T/notrepo	the exported identity follows the shell, not the session's start dir
+kept	$T/notrepo	startup@$T/zoneA/repoA	a session started outside every tree writes nothing, even for a shell later found inside one

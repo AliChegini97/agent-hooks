@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
 # core/identity-env.sh — put the current tree's gh identity into the agent's
-# shell. The zone comes from HOOK_CWD via ~/.config/agent-identity.env; the core
-# emits
-#   env<TAB>GH_CONFIG_DIR=<that zone's gh config dir>
-# and, on a session start, one context line naming the active identity.
-# Without the machine config it emits nothing. Outside every zone:
-#   - SessionStart: nothing (an inherited direnv value is never clobbered; gh
-#     stays logged out there by design — fail-closed identity, and the guard
-#     forbids the "fixes": gh auth login, git config user.*);
-#   - CwdChanged: an EMPTY assignment, so leaving a tree logs gh out instead of
-#     carrying the previous tree's identity along.
+# shell. The zones come from ~/.config/agent-identity.env; the core emits the
+# WHOLE zone table,
+#   env_under<TAB><zone root><TAB>GH_CONFIG_DIR=<that zone's gh config dir>  (one per zone)
+#   env_under<TAB>*<TAB>GH_CONFIG_DIR=                                       (anywhere else)
+# and, on a session start inside a zone, one context line naming the active
+# identity. Without the machine config it emits nothing.
+#   - SessionStart outside every zone: nothing (an inherited direnv value is
+#     never clobbered; gh stays logged out there by design — fail-closed
+#     identity, and the guard forbids the "fixes": gh auth login, git config user.*);
+#   - CwdChanged: always the table — its `*` row logs gh out outside every tree
+#     instead of carrying the previous tree's identity along.
 #
-# Claude Code: SessionStart (all sources) + CwdChanged → the adapter appends the
-# env line to CLAUDE_ENV_FILE (docs: available to SessionStart, Setup,
-# CwdChanged and FileChanged hooks; sourced into subsequent Bash commands).
+# Claude Code: SessionStart (all sources) + CwdChanged → the adapter renders the
+# table into CLAUDE_ENV_FILE as a `case` on the shell's PHYSICAL cwd, evaluated
+# at the start of every Bash call (Claude Code splices the env files into each
+# command string). The value therefore follows wherever the shell actually is —
+# in particular after Claude Code silently resets the shell to the original dir
+# following a `cd` outside the allowed directories: no CwdChanged fires and the
+# cwdchanged env file is not cleared, so a static export written at that last
+# CwdChanged (`GH_CONFIG_DIR=` for the outside dir) would keep gh logged out
+# until the shell next changes directory — for an agent that never cds again,
+# the rest of the session.
 # Cursor: sessionStart `env` reaches hook processes only, so the Cursor side is
 # a preToolUse rewrite (adapters/cursor/identity-rewrite.sh): a command that
 # invokes gh — directly, on any line, or inside a one-level `sh -c`/`eval`/
@@ -57,16 +65,23 @@ case "$event" in
 esac
 
 zone=$(hook_zone_for_path "$cwd")
-if [ "$zone" = unknown ]; then
-  case "$event" in CwdChanged) printf 'env\tGH_CONFIG_DIR=\n' ;; esac
-  exit 0
-fi
-dir=$(zone_dir "$zone"); [ -n "$dir" ] || exit 0
-printf 'env\tGH_CONFIG_DIR=%s\n' "$dir"
+case "$event" in
+  CwdChanged) ;;   # always re-emit the table: its `*` row is the fail-closed exit from a tree
+  *) [ "$zone" != unknown ] || exit 0                 # a session started outside every tree: nothing
+     [ -n "$(zone_dir "$zone")" ] || exit 0 ;;
+esac
+# Zone roots as physical paths (the shell side compares against `pwd -P`); a
+# zone whose gh config dir is missing gets no row and falls through to `*`.
+for z in $(hook_zones); do
+  d=$(zone_dir "$z"); [ -n "$d" ] || continue
+  root=$(hook_realpath_or_raw "$(hook_zone_var "$z" ROOT)"); [ -n "$root" ] || continue
+  printf 'env_under\t%s\tGH_CONFIG_DIR=%s\n' "$root" "$d"
+done
+printf 'env_under\t*\tGH_CONFIG_DIR=\n'
 case "$event" in
   SessionStart|sessionStart|'')
     printf 'context\t[identity] %s tree: gh uses %s (GitHub %s); commits are %s. Identity follows the repo location — never run gh auth login/switch or set git user.* to change it.\n' \
-      "$zone" "$dir" "$(hook_zone_var "$zone" GH_USER)" "$(hook_zone_var "$zone" EMAIL)"
+      "$zone" "$(zone_dir "$zone")" "$(hook_zone_var "$zone" GH_USER)" "$(hook_zone_var "$zone" EMAIL)"
     ;;
 esac
 exit 0

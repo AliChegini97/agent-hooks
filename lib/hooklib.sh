@@ -396,6 +396,9 @@ hook_other_zones() { local z; for z in $(hook_zones); do [ "$z" = "${1-}" ] || p
 # key/value lines (see docs/CONTRACT.md):
 #   decision<TAB>allow|deny|ask     reason<TAB>one line
 #   context<TAB>text (repeatable)   env<TAB>KEY=VALUE (repeatable)
+#   env_under<TAB>DIR<TAB>KEY=VALUE (repeatable: KEY takes VALUE when the
+#                                   command's physical cwd is under DIR; DIR `*`
+#                                   is the fallback — resolved at source time)
 #   followup<TAB>text               updated_command<TAB>rewritten command (repeatable:
 #                                   one record per line, joined in order)
 # No decision line means allow. Cores exit 0; adapters treat failure as allow.
@@ -443,8 +446,11 @@ claude_emit_block_if() {   # $1 result, $2 key (context | followup)
   printf '%s\n' "$txt" >&2
   exit 2
 }
-# SessionStart: stdout becomes context; env lines are appended to
-# CLAUDE_ENV_FILE, which Claude Code sources before every Bash tool call.
+# SessionStart / CwdChanged: stdout becomes context; env lines are appended to
+# CLAUDE_ENV_FILE. Claude Code keeps one such file per hook (setup < sessionstart
+# < cwdchanged < filechanged, then hook index) and splices their concatenation
+# into EVERY Bash call's command string, so the file is re-evaluated where the
+# shell actually is at the start of each call.
 claude_emit_session() {
   local res="${1-}" ctx kv
   ctx=$(hook_field "$res" context); [ -n "$ctx" ] && printf '%s\n' "$ctx"
@@ -457,7 +463,41 @@ claude_emit_session() {
       case "$k" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
       printf 'export %s=%q\n' "$k" "${kv#*=}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
     done
+    _claude_env_under "$res" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true
   fi
+  return 0
+}
+# env_under<TAB>DIR<TAB>KEY=VALUE → one `case` per KEY on the shell's physical
+# cwd: the first DIR (physical path) the cwd is under wins, `*` is the fallback
+# (always rendered last). The cwd is probed with the external /bin/pwd: it is
+# getcwd-based, so its spelling matches the realpath'd roots even on a
+# case-insensitive filesystem with a case-variant inherited $PWD (bash's builtin
+# keeps that spelling), and it cannot be shadowed by a `pwd` function or alias
+# from the user's shell snapshot; `builtin pwd -P` is the fallback where
+# /bin/pwd is absent. Computing the value at source time is what makes it
+# survive Claude Code's silent cwd reset: after a `cd` outside the allowed
+# directories the shell is put back into the original dir with NO CwdChanged
+# and the cwdchanged env file left as it was — a static export written at that
+# last CwdChanged would be wrong until the shell next changes directory (only a
+# CwdChanged rewrites the file), i.e. for the rest of a session that never cds.
+_claude_env_under() {
+  local res="${1-}" keys k dir kv
+  keys=$(hook_field "$res" env_under | awk -F'\t' '{ v = $2; sub(/=.*/, "", v); if (v != "" && !seen[v]++) print v }')
+  [ -n "$keys" ] || return 0
+  for k in $keys; do
+    case "$k" in ''|[0-9]*|*[!A-Za-z0-9_]*) continue ;; esac
+    printf 'case "$(/bin/pwd -P 2>/dev/null || builtin pwd -P 2>/dev/null)" in\n'
+    hook_field "$res" env_under \
+      | awk -F'\t' -v k="$k" '$2 ~ ("^" k "=") { if ($1 == "*") f = $0; else print } END { if (f != "") print f }' \
+      | while IFS=$'\t' read -r dir kv; do
+          # %q on both the pattern and the value: quoted text is literal in a
+          # case pattern, so a root with spaces or glob characters still matches
+          # exactly itself and its subtree.
+          if [ "$dir" = '*' ]; then printf '  *) export %s=%q ;;\n' "$k" "${kv#*=}"
+          else printf '  %q|%q/*) export %s=%q ;;\n' "$dir" "$dir" "$k" "${kv#*=}"; fi
+        done
+    printf 'esac\n'
+  done
   return 0
 }
 
@@ -482,7 +522,9 @@ cursor_emit_permission() {   # $1 result, $2 (optional) tool_input JSON to rewri
   esac
   return 0
 }
-# sessionStart: {additional_context, env}; afterFileEdit: {additional_context}
+# sessionStart: {additional_context, env}; afterFileEdit: {additional_context}.
+# env_under is not rendered: Cursor's env is a static map that reaches hook
+# processes only, never the Shell tool (identity-rewrite covers that side).
 cursor_emit_context() {
   local res="${1-}" ctx envj
   ctx=$(hook_field "$res" context)

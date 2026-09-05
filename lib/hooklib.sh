@@ -297,6 +297,63 @@ EOF
   done
   printf '%s' "${last:-$cwd}"
 }
+# _hook_dir_token_unexpandable <token>: true (rc 0) iff the quote-stripped token
+# cannot be resolved to a literal path here because it embeds a shell expansion
+# — a `$` or backtick that is NOT an expandable $HOME/${HOME} (exact, or a
+# `$HOME/…`/`${HOME}/…` prefix). This is exactly the expandability rule
+# _hook_resolve_dir applies (its $HOME cases plus the `*'$'*|*'`'*` reject); keep
+# the two in sync — `$HOMEBREW` must stay unexpandable, `$HOME/x` expandable.
+# The pwd family ($(pwd), `pwd`, $PWD, ${PWD}) is reported unexpandable even
+# though it equals cwd: mirroring _hook_resolve_dir is worth a safe spurious ask.
+_hook_dir_token_unexpandable() {
+  local d="${1-}"
+  d=${d#\"}; d=${d%\"}; d=${d#\'}; d=${d%\'}
+  case "$d" in
+    '$HOME'|'${HOME}'|'$HOME/'*|'${HOME}/'*) return 1 ;;
+    *'$'*|*'`'*) return 0 ;;
+  esac
+  return 1
+}
+# hook_target_unexpandable <cmd> <cwd> [sub-ERE]: prints the first target token
+# that is unexpandable (per _hook_dir_token_unexpandable) and returns 0; prints
+# nothing and returns 1 otherwise. Extraction mirrors hook_target_dir exactly
+# (same hook_code_view + GIT_OPTS_RE): the `-C` token list of the matched git
+# subcommand when it carries `-C` (capital -C only — `-c k=$v` is git config,
+# never a dir), else the leading `cd` chain hops. UNLIKE hook_target_dir the cd
+# loop scans EVERY hop and never stops at a missing literal, so a later `$VAR`
+# hop after a missing/`cd -` hop is still caught. The publish gate uses this to
+# refuse to turn a target it cannot resolve into an allow. SCOPE (deliberate):
+# only a shell-expansion token ($/backtick) is reported. A bare `cd -`, a
+# missing literal dir, a relative `-C` under an unexpandable `cd` prefix, and a
+# target inside a nested `bash -c`/`eval` body all keep hook_target_dir's
+# fail-toward-cwd — "unresolvable target ⇒ ask" holds for the top-level
+# `-C`/`cd` shell-expansion case only, not universally.
+hook_target_unexpandable() {
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view m d rest
+  view=$(hook_code_view "$cmd" | tr '\n' ';')
+  if [ -n "$sub" ]; then
+    m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null | head -1)
+  else
+    m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}" 2>/dev/null | head -1)
+  fi
+  if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
+    while IFS= read -r d; do
+      [ -n "$d" ] || continue
+      _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
+    done <<EOF
+$(printf '%s' "$m" | grep -oE -- '-C[[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)' | sed -E 's/^-C[[:space:]]*//')
+EOF
+    return 1
+  fi
+  rest="$view"
+  while :; do
+    d=$(printf '%s' "$rest" | sed -nE 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;).*/\1/p')
+    [ -n "$d" ] || break
+    rest=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;)//')
+    _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
+  done
+  return 1
+}
 # True only inside a WORK TREE: inside a .git directory `rev-parse` prints
 # "false" with exit 0, which must not count.
 hook_in_git_repo() { [ "$(git -C "${1:-.}" rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; }

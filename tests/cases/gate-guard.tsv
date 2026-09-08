@@ -50,3 +50,24 @@ allow	$REPO	git -C $WT push	-C on the push itself is honoured
 deny	$REPO	git -p push origin HEAD	-p global flag
 deny	$REPO	echo "<<EOF"\ngit push origin HEAD	a quoted <<EOF is not a heredoc opener
 allow	$REPO	git commit -m "x\ngit push\ny"	multi-line quoted string is not code
+# --- ALI-27 (2026-09-05): unexpandable publish target must not fall back to cwd ---
+# From an approved/non-gated cwd, an unexpandable -C/cd target on a publish is
+# unverifiable → ask (was a silent allow). From a gated cwd it still denies.
+# ($WORKTREE/${WORKTREE}/`pwd`/$(pwd)/$HOMEBREW/$SECRET survive parity.sh expand().)
+ask	$WT	git -C "$WORKTREE" push	ALI-27: quoted $VAR -C target, approved cwd → ask (was allow)
+ask	$WT	git -C ${WORKTREE} push	ALI-27: ${VAR} -C target → ask
+ask	$WT	git -C `pwd` push	ALI-27: backtick -C target → ask (safe spurious ask; pwd==cwd)
+ask	$WT	git -C $(pwd) push	ALI-27: $(…) -C target → ask (safe spurious ask)
+ask	$WT	git -C "$(dirname "$WORKTREE")" push	ALI-27: command substitution with nested quotes → ask
+ask	$WT	git -C "$(dirname "$(pwd)")" push	ALI-27: nested command substitution → ask (else pushes to a gated parent slip through)
+ask	$WT	git push; git -C "$WORKTREE" push	ALI-27: every push in a compound command is inspected
+allow	$WT	git -C "$WORKTREE" status; git push	ALI-27: unexpandable -C on a non-publish does not move a later push
+ask	$WT	cd "$WORKTREE" && git push	ALI-27: unexpandable cd hop, approved cwd → ask
+ask	$WT	cd ${WORKTREE} && gh pr create --fill	ALI-27: gh pr create via unexpandable cd prefix → ask
+ask	$WT	cd /tmp && cd $WORKTREE && git push	ALI-27: later cd hop unexpandable → ask
+ask	$WT	git -C /tmp -C $WORKTREE push	ALI-27: repeated -C, later token unexpandable → ask
+ask	$WT	cd /nonexistent; cd $WORKTREE; git push	ALI-27 F3: unexpandable hop after a missing literal → ask
+deny	$REPO	git -C ${WORKTREE} push	ALI-27: unexpandable target from GATED cwd → still deny (Gate 3)
+allow	$WT	git -C $HOME push	ALI-27 F4: $HOME is expandable, HOME not a repo → allow (not flagged)
+ask	$WT	git -C $HOMEBREW push	ALI-27 F4: $HOMEBREW ≠ $HOME prefix → unexpandable → ask
+allow	$WT	git -c http.extraHeader=$SECRET push	ALI-27 F4: $ in a -c VALUE is not a -C dir → allow

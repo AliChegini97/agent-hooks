@@ -52,7 +52,10 @@ tests (`hook_is_git_subcommand`, `hook_is_gh_subcommand`, `hook_cmd_matches`,
 `hook_code_only` = quotes emptied, `hook_code_view` = quotes kept, both free of
 comments and heredoc bodies; `hook_shell_bodies` = one-level `sh -c`/`eval`/`ssh`
 bodies), repo resolution (`hook_target_dir cmd cwd [sub]` — pass the git
-subcommand so `-C` is read from that command only; `hook_in_git_repo`,
+subcommand so `-C` is read from that command only; `hook_target_unexpandable
+cmd cwd [sub]` — the first `-C`/`cd` target token that embeds a shell expansion
+($VAR, ${VAR}, $(…), backtick), for a publish guard that must not let an unresolvable
+target fall back to cwd; `hook_in_git_repo`,
 `hook_work_tree_of`, `hook_common_dir`, `hook_ensure_scratch_excludes`), path
 matching with boundaries (`hook_text_mentions_path`, `hook_path_under`,
 `hook_realpath_or_raw`), and the identity-zone helpers (`hook_zone_for_path`,

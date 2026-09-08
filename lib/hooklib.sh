@@ -235,8 +235,15 @@ hook_shell_bodies() {
     | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+|ssh[[:space:]]+([^[:space:]]+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
     | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
 }
-# `git [-C dir] [-c k=v] [-p|-P] [--long-opt[=v]] <sub>` — the dir may be quoted.
-GIT_OPTS_RE='(-[Cc][[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)[[:space:]]+|-[pP][[:space:]]+|--(git-dir|work-tree|namespace|config-env)[[:space:]]+[^[:space:]]+[[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*'
+# `git [-C dir] [-c k=v] [-p|-P] [--long-opt[=v]] <sub>` — the dir may be
+# quoted. A double-quoted dir may contain a command substitution whose body has
+# its own quotes and one level of nested substitution (`"$(dirname "$(pwd)")"`);
+# consume that whole substitution as one unit instead of mistaking its inner
+# quote or its inner `)` for the end of the directory token. (ERE has no
+# recursion: one nesting level is covered; deeper nesting and backtick
+# substitutions are not — those miss publish detection upstream, see ALI-32.)
+GIT_DIR_TOKEN_RE='("([^"]|\$\(([^()]|\$\([^)]*\))*\))*"|'\''[^'\'']*'\''|[^[:space:]]+)'
+GIT_OPTS_RE="(-[Cc][[:space:]]*${GIT_DIR_TOKEN_RE}[[:space:]]+|-[pP][[:space:]]+|--(git-dir|work-tree|namespace|config-env)[[:space:]]+[^[:space:]]+[[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*"
 hook_is_git_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "git[[:space:]]+${GIT_OPTS_RE}${2}"; }
 hook_is_gh_subcommand()  { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${2}"; }
 
@@ -283,7 +290,7 @@ hook_target_dir() {
       d=$(_hook_resolve_dir "$d" "$base") || { printf '%s' "$cwd"; return 0; }
       base="$d"
     done <<EOF
-$(printf '%s' "$m" | grep -oE -- '-C[[:space:]]*("[^"]*"|'\''[^'\'']*'\''|[^[:space:]]+)' | sed -E 's/^-C[[:space:]]*//')
+$(printf '%s' "$m" | grep -oE -- "-C[[:space:]]*${GIT_DIR_TOKEN_RE}" | sed -E 's/^-C[[:space:]]*//')
 EOF
     printf '%s' "$base"; return 0
   fi
@@ -296,6 +303,67 @@ EOF
     last="$d"
   done
   printf '%s' "${last:-$cwd}"
+}
+# _hook_dir_token_unexpandable <token>: true (rc 0) iff the quote-stripped token
+# cannot be resolved to a literal path here because it embeds a shell expansion
+# — a `$` or backtick that is NOT an expandable $HOME/${HOME} (exact, or a
+# `$HOME/…`/`${HOME}/…` prefix). This is exactly the expandability rule
+# _hook_resolve_dir applies (its $HOME cases plus the `*'$'*|*'`'*` reject); keep
+# the two in sync — `$HOMEBREW` must stay unexpandable, `$HOME/x` expandable.
+# The pwd family ($(pwd), `pwd`, $PWD, ${PWD}) is reported unexpandable even
+# though it equals cwd: mirroring _hook_resolve_dir is worth a safe spurious ask.
+_hook_dir_token_unexpandable() {
+  local d="${1-}"
+  d=${d#\"}; d=${d%\"}; d=${d#\'}; d=${d%\'}
+  case "$d" in
+    '$HOME'|'${HOME}'|'$HOME/'*|'${HOME}/'*) return 1 ;;
+    *'$'*|*'`'*) return 0 ;;
+  esac
+  return 1
+}
+# hook_target_unexpandable <cmd> <cwd> [sub-ERE]: prints the first target token
+# that is unexpandable (per _hook_dir_token_unexpandable) and returns 0; prints
+# nothing and returns 1 otherwise. Extraction mirrors hook_target_dir exactly
+# (same hook_code_view + GIT_OPTS_RE): the `-C` token list of the matched git
+# subcommand when it carries `-C` (capital -C only — `-c k=$v` is git config,
+# never a dir), else the leading `cd` chain hops. UNLIKE hook_target_dir the cd
+# loop scans EVERY hop and never stops at a missing literal, so a later `$VAR`
+# hop after a missing/`cd -` hop is still caught. The publish gate uses this to
+# refuse to turn a target it cannot resolve into an allow. SCOPE (deliberate):
+# only a shell-expansion token ($/backtick) is reported. A bare `cd -`, a
+# missing literal dir, a relative `-C` under an unexpandable `cd` prefix, and a
+# target inside a nested `bash -c`/`eval` body all keep hook_target_dir's
+# fail-toward-cwd — "unresolvable target ⇒ ask" holds for the top-level
+# `-C`/`cd` shell-expansion case only, not universally.
+hook_target_unexpandable() {
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view matches m d rest
+  view=$(hook_code_view "$cmd" | tr '\n' ';')
+  if [ -n "$sub" ]; then
+    matches=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null)
+  else
+    matches=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}" 2>/dev/null)
+  fi
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
+      while IFS= read -r d; do
+        [ -n "$d" ] || continue
+        _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
+      done <<EOF
+$(printf '%s' "$m" | grep -oE -- "-C[[:space:]]*${GIT_DIR_TOKEN_RE}" | sed -E 's/^-C[[:space:]]*//')
+EOF
+    fi
+  done <<EOF
+$matches
+EOF
+  rest="$view"
+  while :; do
+    d=$(printf '%s' "$rest" | sed -nE 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;).*/\1/p')
+    [ -n "$d" ] || break
+    rest=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;)//')
+    _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
+  done
+  return 1
 }
 # True only inside a WORK TREE: inside a .git directory `rev-parse` prints
 # "false" with exit 0, which must not count.

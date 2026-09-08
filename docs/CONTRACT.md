@@ -51,7 +51,10 @@ Cores source `lib/hooklib.sh` for payload-independent helpers: command shape
 tests (`hook_is_git_subcommand`, `hook_is_gh_subcommand`, `hook_cmd_matches`,
 `hook_code_only` = quotes emptied, `hook_code_view` = quotes kept, both free of
 comments and heredoc bodies; `hook_shell_bodies` = one-level `sh -c`/`eval`/`ssh`
-bodies), repo resolution (`hook_target_dir cmd cwd [sub]` — pass the git
+bodies; `hook_mask_cmdsubs` = command substitutions (`$(…)`/backtick) replaced by
+a placeholder, a publish-detection aid so a sub in a `-C`/`cd` target does not
+break the `git … push` span — detection-only, never used to hide sub contents
+from a guard that needs them), repo resolution (`hook_target_dir cmd cwd [sub]` — pass the git
 subcommand so `-C` is read from that command only; `hook_target_unexpandable
 cmd cwd [sub]` — the first `-C`/`cd` target token that embeds a shell expansion
 ($VAR, ${VAR}, $(…), backtick), for a publish guard that must not let an unresolvable

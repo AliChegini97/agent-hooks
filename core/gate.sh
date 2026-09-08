@@ -33,7 +33,13 @@ cmd="${HOOK_COMMAND:-}"; cwd="${HOOK_CWD:-$PWD}"
 # `ssh host "…"`), which really executes. Deeper nesting is not a concern of
 # this guardrail.
 is_publish=0
-is_publish_text() { hook_is_git_subcommand "$1" 'push' || hook_is_gh_subcommand "$1" 'pr[[:space:]]+create'; }
+_pub() { hook_is_git_subcommand "$1" 'push' || hook_is_gh_subcommand "$1" 'pr[[:space:]]+create'; }
+# A command substitution ($(…)/backtick) in the -C/cd TARGET carries whitespace
+# that leaks through hook_code_only and breaks the git…push span, so detect on
+# the raw command OR its command-sub-masked form (ALI-32). Masking only ADDS
+# detections — a real push embedded in an unquoted sub (`echo $(git push)`) is
+# still caught by the raw pass — so it can never HIDE a publish.
+is_publish_text() { _pub "$1" || _pub "$(hook_mask_cmdsubs "$1")"; }
 is_publish_text "$cmd" && is_publish=1
 if [ "$is_publish" != 1 ]; then
   while IFS= read -r body; do
@@ -55,6 +61,17 @@ fi
 # is unexpandable; a `deny` (the fallback cwd itself IS gated) still denies.
 # Non-publish guards keep hook_target_dir's fail-toward-cwd unchanged.
 utok=$(hook_target_unexpandable "$cmd" "$cwd" 'push') || utok=""
+# is_publish (above) can see through a command substitution in the -C/cd target
+# that raw extraction cannot span — an unquoted $(…) with whitespace, nested
+# backticks, or a ')' inside a quoted string within a sub. Detection would then
+# outrun this ask-safety (publish recognized, yet allowed on the cwd fallback).
+# Re-extract from the command-sub-masked command: a $__CMDSUB__ landing in a
+# -C/cd position is itself an unexpandable target → ask (ALI-32). The token is
+# only in -C/cd positions (hook_target_unexpandable ignores positional args), so
+# a sub elsewhere (git push origin $(rev)) does not spuriously ask.
+if [ -z "$utok" ] && hook_target_unexpandable "$(hook_mask_cmdsubs "$cmd")" "$cwd" 'push' >/dev/null 2>&1; then
+  utok='a command substitution'
+fi
 pub_allow() {   # allow, unless the target is unexpandable → ask
   if [ -n "$utok" ]; then
     printf 'decision\task\nreason\t%s\n' \

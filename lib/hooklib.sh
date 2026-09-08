@@ -235,15 +235,80 @@ hook_shell_bodies() {
     | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+|ssh[[:space:]]+([^[:space:]]+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
     | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
 }
+# hook_mask_cmdsubs <cmd>: replace each command substitution — a balanced `$(…)`
+# (any nesting depth) or a `` `…` `` (one level) — with the placeholder
+# `$__CMDSUB__`, which is free of whitespace, quotes and parens. This is a
+# DETECTION aid for the publish gate ONLY: whitespace inside a nested/backtick
+# sub in a `-C`/`cd` target otherwise leaks into hook_code_only's output and
+# breaks the `git … push` span (ALI-32). It is NOT a replacement for
+# hook_code_only and must never be used to hide sub contents from a guard that
+# needs them (identity's credential detection): the gate runs detection on the
+# raw command OR the masked command, so masking only ever ADDS a detection,
+# never removes one. Line-local, and Bash-3.2 awk. Discipline mirrors
+# _hook_code_pass's quote state machine: a `'` opens single-quote state only when
+# NOT already quoted, a `"` opens double-quote state likewise; a `$(`/backtick is
+# a substitution (masked) in the unquoted and double-quoted states but literal
+# inside single quotes; an apostrophe inside `"…"` (`"don't"`) is literal and does
+# NOT open sq-state (tracking only sq would leave the masker stuck, hiding a later
+# sub — a fail-open). `\$(`/`` \` `` are escapes (not spans); an unbalanced/unclosed
+# `$(`/backtick is left untouched (never spans to EOF). Limitation (same as
+# GIT_DIR_TOKEN_RE): a literal `)`/backtick inside a quoted string *within* a
+# `$(…)` makes the paren-count span too little (it ignores quotes). This does NOT
+# independently fail safe — raw-command extraction misses these too; the gate
+# stays safe because Gate-2a re-extracts the target from THIS masked output, so a
+# mis-masked sub in a -C/cd position still surfaces as an unexpandable token → ask.
+hook_mask_cmdsubs() {
+  printf '%s\n' "${1-}" | awk '
+    BEGIN { P = "$__CMDSUB__" }
+    {
+      line = $0; n = length(line); i = 1; res = ""; q = ""
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (q == "s") { res = res c; if (c == "'\''") q = ""; i++; continue }
+        if (q == "d" && c == "\"") { q = ""; res = res c; i++; continue }
+        if (q == "" && c == "\"") { q = "d"; res = res c; i++; continue }
+        if (q == "" && c == "'\''") { q = "s"; res = res c; i++; continue }
+        if (c == "\\") { res = res c substr(line, i + 1, 1); i += 2; continue }
+        if (c == "`") {
+          j = i + 1
+          while (j <= n && substr(line, j, 1) != "`") { if (substr(line, j, 1) == "\\") j++; j++ }
+          if (j <= n) { res = res P; i = j + 1; continue }
+          res = res c; i++; continue
+        }
+        if (substr(line, i, 2) == "$(") {
+          depth = 1; j = i + 2
+          while (j <= n && depth > 0) {
+            d = substr(line, j, 1)
+            if (d == "(") depth++; else if (d == ")") depth--
+            if (depth == 0) break
+            j++
+          }
+          if (depth == 0) { res = res P; i = j + 1; continue }
+          res = res c; i++; continue
+        }
+        res = res c; i++
+      }
+      print res
+    }'
+}
 # `git [-C dir] [-c k=v] [-p|-P] [--long-opt[=v]] <sub>` — the dir may be
 # quoted. A double-quoted dir may contain a command substitution whose body has
 # its own quotes and one level of nested substitution (`"$(dirname "$(pwd)")"`);
 # consume that whole substitution as one unit instead of mistaking its inner
-# quote or its inner `)` for the end of the directory token. (ERE has no
-# recursion: one nesting level is covered; deeper nesting and backtick
-# substitutions are not — those miss publish detection upstream, see ALI-32.)
-GIT_DIR_TOKEN_RE='("([^"]|\$\(([^()]|\$\([^)]*\))*\))*"|'\''[^'\'']*'\''|[^[:space:]]+)'
+# quote or its inner `)` for the end of the directory token. A backtick
+# substitution (`` `dirname "$(pwd)"` ``) is consumed as one unit too, so a `-C`
+# token with whitespace inside backticks still spans (ALI-32). (ERE has no
+# recursion: one `$(…)` nesting level is covered; deeper `$(…)` nesting misses
+# EXTRACTION here — publish DETECTION now sees through both via hook_mask_cmdsubs,
+# see core/gate.sh.)
+GIT_DIR_TOKEN_RE='("([^"]|\$\(([^()]|\$\([^)]*\))*\))*"|'\''[^'\'']*'\''|`[^`]*`|[^[:space:]]+)'
 GIT_OPTS_RE="(-[Cc][[:space:]]*${GIT_DIR_TOKEN_RE}[[:space:]]+|-[pP][[:space:]]+|--(git-dir|work-tree|namespace|config-env)[[:space:]]+[^[:space:]]+[[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*"
+# The directory token for a leading `cd <dir> &&/;` hop — like GIT_DIR_TOKEN_RE
+# but its bare alternative stops at a command separator (a cd argument ends at
+# `; & |`, unlike a `-C` value). Shared by hook_target_dir and
+# hook_target_unexpandable; embed it in a DOUBLE-quoted sed so it expands (a
+# single-quoted sed would keep it literal and match nothing → fail toward cwd).
+CD_DIR_TOKEN_RE='("([^"]|\$\(([^()]|\$\([^)]*\))*\))*"|'\''[^'\'']+'\''|`[^`]*`|[^[:space:];&|]+)'
 hook_is_git_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "git[[:space:]]+${GIT_OPTS_RE}${2}"; }
 hook_is_gh_subcommand()  { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${2}"; }
 
@@ -296,9 +361,9 @@ EOF
   fi
   rest="$view"
   while :; do
-    d=$(printf '%s' "$rest" | sed -nE 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;).*/\1/p')
+    d=$(printf '%s' "$rest" | sed -nE "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
     [ -n "$d" ] || break
-    rest=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;)//')
+    rest=$(printf '%s' "$rest" | sed -E "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
     d=$(_hook_resolve_dir "$d" "${last:-$cwd}") || { last=""; break; }
     last="$d"
   done
@@ -358,9 +423,9 @@ $matches
 EOF
   rest="$view"
   while :; do
-    d=$(printf '%s' "$rest" | sed -nE 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;).*/\1/p')
+    d=$(printf '%s' "$rest" | sed -nE "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
     [ -n "$d" ] || break
-    rest=$(printf '%s' "$rest" | sed -E 's/^[[:space:]]*cd[[:space:]]+("[^"]+"|'\''[^'\'']+'\''|[^[:space:];&|]+)[[:space:]]*(&&|;)//')
+    rest=$(printf '%s' "$rest" | sed -E "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
     _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
   done
   return 1

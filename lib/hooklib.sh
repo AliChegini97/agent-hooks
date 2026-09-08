@@ -237,9 +237,12 @@ hook_shell_bodies() {
 }
 # `git [-C dir] [-c k=v] [-p|-P] [--long-opt[=v]] <sub>` — the dir may be
 # quoted. A double-quoted dir may contain a command substitution whose body has
-# its own quotes (`"$(dirname "$WT")"`); consume that substitution as one unit
-# instead of mistaking its inner quote for the end of the directory token.
-GIT_DIR_TOKEN_RE='("([^"]|\$\([^)]*\))*"|'\''[^'\'']*'\''|[^[:space:]]+)'
+# its own quotes and one level of nested substitution (`"$(dirname "$(pwd)")"`);
+# consume that whole substitution as one unit instead of mistaking its inner
+# quote or its inner `)` for the end of the directory token. (ERE has no
+# recursion: one nesting level is covered; deeper nesting and backtick
+# substitutions are not — those miss publish detection upstream, see ALI-32.)
+GIT_DIR_TOKEN_RE='("([^"]|\$\(([^()]|\$\([^)]*\))*\))*"|'\''[^'\'']*'\''|[^[:space:]]+)'
 GIT_OPTS_RE="(-[Cc][[:space:]]*${GIT_DIR_TOKEN_RE}[[:space:]]+|-[pP][[:space:]]+|--(git-dir|work-tree|namespace|config-env)[[:space:]]+[^[:space:]]+[[:space:]]+|--[A-Za-z-]+(=[^[:space:]]+)?[[:space:]]+)*"
 hook_is_git_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "git[[:space:]]+${GIT_OPTS_RE}${2}"; }
 hook_is_gh_subcommand()  { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${2}"; }

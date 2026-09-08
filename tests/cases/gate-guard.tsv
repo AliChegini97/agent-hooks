@@ -71,3 +71,34 @@ deny	$REPO	git -C ${WORKTREE} push	ALI-27: unexpandable target from GATED cwd �
 allow	$WT	git -C $HOME push	ALI-27 F4: $HOME is expandable, HOME not a repo → allow (not flagged)
 ask	$WT	git -C $HOMEBREW push	ALI-27 F4: $HOMEBREW ≠ $HOME prefix → unexpandable → ask
 allow	$WT	git -c http.extraHeader=$SECRET push	ALI-27 F4: $ in a -c VALUE is not a -C dir → allow
+# --- ALI-32 (2026-09-08): publish detection must see through command substitutions in the -C/cd target ---
+# A push whose -C/cd target is a backtick sub, or a $(...) with nesting/whitespace in an inner sub,
+# was not detected as a publish at all (is_publish=0) → silent allow upstream of every target check.
+# From $WT (approved: cwd fallback would allow) → ask; from $REPO (gated) → deny.
+# BACKTICK ROWS USE BARE ` (never \`): parity expand() is printf %b, which passes \` through as a
+# literal backslash-backtick, and the masker (correctly) does NOT mask a backslash-escaped backtick.
+ask	$WT	git -C `dirname "$(pwd)"` push	ALI-32: backtick -C target with inner whitespace → ask (was allow)
+ask	$WT	git -C "$(dirname "$(git rev-parse --git-dir)")" push	ALI-32: nested $() with whitespace in inner sub → ask
+ask	$WT	git -C "$(dirname "$(echo /a/b)")" push	ALI-32: whitespace inside an inner $() → ask
+deny	$REPO	git -C `dirname "$(pwd)"` push	ALI-32: same backtick shape from a gated cwd → deny (Gate 3)
+ask	$WT	cd `dirname "$(pwd)"` && git push	ALI-32: cd backtick target with inner whitespace → ask
+ask	$WT	cd "$(dirname "$(pwd)")" && git push	ALI-32: cd $() target (nested) → ask (was allow)
+deny	$REPO	cd "$(dirname "$(pwd)")" && git push	ALI-32: cd $() target from a gated cwd → deny
+ask	$WT	cd `dirname "$(pwd)"` && gh pr create --fill	ALI-32: gh pr create via a backtick cd prefix → ask
+ask	$WT	git push; git -C `dirname "$(pwd)"` push	ALI-32: every push in a compound command is inspected
+allow	$WT	git -C `dirname "$(pwd)"` status; git push	ALI-32: sub -C on a non-publish does not move a later push
+deny	$REPO	x=$(date); git push	ALI-32: masking a stray sub must not hide the following real push
+deny	$REPO	echo '$(' && git push	ALI-32: literal $( in single quotes → following real push still denied
+deny	$REPO	echo $(git push)	ALI-32: a push embedded in an unquoted sub is still detected (raw OR masked)
+deny	$REPO	cd /tmp && cd "$(dirname "$(pwd)")" && git push	ALI-32: literal hop then nested-sub hop → cwd fallback is gated → deny
+allow	$REPO	echo "git -C `x` push"	ALI-32: a bare backtick inside double quotes is quoted text, not a push
+allow	$REPO	git commit -m "wip $(x)"	ALI-32: a command sub inside a commit message is not a push
+ask	$WT	echo "don't"; git -C "$(dirname "$(git rev-parse --git-dir)")" push	ALI-32: apostrophe in an earlier "…" must not stick the masker in sq and hide a later sub target → ask
+deny	$REPO	echo "don't"; git -C "$(dirname "$(git rev-parse --git-dir)")" push	ALI-32: same dq-apostrophe shape from a gated cwd → deny
+# detection must not outrun the ask-safety: a sub in the -C/cd target that raw
+# extraction cannot span (unquoted $() with whitespace, nested backticks, a ')'
+# inside a quoted string within a sub) is re-extracted from the masked command → ask.
+ask	$WT	git -C $(dirname /a/b) push	ALI-32: unquoted $() -C target with whitespace → ask (masked-extraction fallback)
+deny	$REPO	git -C $(dirname /a/b) push	ALI-32: same unquoted $() -C target from a gated cwd → deny
+ask	$WT	cd $(dirname /a/b) && git push	ALI-32: unquoted $() cd target with whitespace → ask
+ask	$WT	git -C "$(echo ")")" push	ALI-32: literal ) inside a quoted string within the sub → ask (not a silent allow)

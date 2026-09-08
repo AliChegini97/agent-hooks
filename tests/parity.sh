@@ -77,6 +77,11 @@ kind_of() {
   esac
 }
 
+# CAUTION writing test tokens: a token containing the substrings $REPO/$WT/$T is
+# rewritten to the fixture path, and printf '%b' then interprets backslash escapes
+# — so a literal `\`` becomes backslash-backtick (NOT a command substitution), and
+# `\n` becomes a newline. Write backtick and other shell-literal tokens BARE, never
+# backslash-escaped, or the case silently exercises a different (or empty) code path.
 expand() { local s="$1"; s="${s//\$REPO/$REPO}"; s="${s//\$WT/$WT}"; s="${s//\$T/$T}"; printf '%b' "$s"; }
 
 # ---------------------------------------------------------------- runners → normalized outcome

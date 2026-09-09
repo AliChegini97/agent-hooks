@@ -368,19 +368,38 @@ _hook_resolve_dir() {
 #                   inside an unclosed quote is text, not syntax — no event
 #                   (an `echo ")"` inside a subshell cannot close it). A `)`
 #                   after $__CMDSUB__ is a masker underspan leftover only when
-#                   the tail looks like a `case` fragment (`;;` or `esac`)
-#                   with no unmatched `(` — `$(case x in y) …esac)` — not a
-#                   closer. A well-masked `$(true) foo )` is a real closer.
+#                   the UNQUOTED tail looks like a `case` fragment (`;;` or
+#                   `esac`) with no unmatched `(` — `$(case x in y) …esac)` —
+#                   not a closer. A well-masked `$(true) foo )` or a quoted
+#                   `";;"` after the mask is a real closer.
 #   function        bash `function name` (the `{` that follows opens a body)
 #   other           any other command segment, skipped through its separator
 # The skip stops at `)` so a subshell's close surfaces as its own event.
 # Not a shell simulator: pipelines, pushd/popd, if/loops are not modelled.
 # Always advances at least one char per iteration (a leading `&`/`|` is
 # consumed by the separator group).
+# Unquoted characters of <text>, same quoting rules as _hook_ends_open_quote
+# (double-quote backslash-escapes the next char; single quotes are literal).
+_hook_unquoted_text() {
+  printf '%s' "${1-}" | awk '
+    { line = $0; n = length(line); i = 1; q = ""
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (q == "s") { if (c == "'\''") q = ""; i++; continue }
+        if (q == "d") { if (c == "\\") { i += 2; continue } if (c == "\"") q = ""; i++; continue }
+        if (c == "\\") { i += 2; continue }
+        if (c == "'\''") { q = "s"; i++; continue }
+        if (c == "\"") { q = "d"; i++; continue }
+        printf "%s", c
+        i++
+      }
+    }'
+}
 _hook_cmdsub_leaky_paren() {   # consumed text before a candidate `)` — rc 0 = underspan leftover
   local pre="${1-}" tail opens closes
   case "$pre" in *'$__CMDSUB__'*) ;; *) return 1 ;; esac
   tail="${pre##*\$__CMDSUB__}"
+  tail=$(_hook_unquoted_text "$tail")
   case "$tail" in *';;'*|*esac*) ;; *) return 1 ;; esac
   opens=$(printf '%s' "$tail" | tr -cd '(' | wc -c | tr -d ' ')
   closes=$(printf '%s' "$tail" | tr -cd ')' | wc -c | tr -d ' ')
@@ -420,15 +439,15 @@ _hook_cd_walk() {
         fi ;;
       function[[:space:]]*)
         if printf '%s' "$rest" | grep -Eq '^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*'; then
-          rest=$(printf '%s' "$rest" | sed -E 's/^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*//')
+          rest=$(printf '%s' "$rest" | sed -E 's/^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*[[:space:]]*(\(\))?//')
           printf 'function\n'
           continue
         fi ;;
       [A-Za-z_]*)
-        # POSIX `name()` — consume the empty `()` with the name so the `)` is
-        # not a group closer (`( cd X; f() { echo; }; git push )`).
-        if printf '%s' "$rest" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*\(\)'; then
-          rest=$(printf '%s' "$rest" | sed -E 's/^[A-Za-z_][A-Za-z0-9_]*\(\)//')
+        # POSIX `name()` / `name ()` — consume the empty `()` with the name so
+        # the `)` is not a group closer (`( cd X; f () { echo; }; git push )`).
+        if printf '%s' "$rest" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)'; then
+          rest=$(printf '%s' "$rest" | sed -E 's/^[A-Za-z_][A-Za-z0-9_]*[[:space:]]*\(\)//')
           printf 'function\n'
           continue
         fi ;;
@@ -610,46 +629,55 @@ hook_target_dir() {
 # with `-C` then composes those `-C` tokens against THAT prefix cwd, not the
 # outer cwd — so
 # `cd <gated> && git -C . push` is the gated repo, not `.` relative to the
-# hook cwd. A span without `-C` is the prefix cwd itself. No matching span →
-# one line, the cwd before `gh pr create` when that is the publish
-# (`( cd X && true ); gh pr create` restores at `)`; `( cd X && gh pr create )`
-# keeps X — ALI-35 review), else the leading-cd endpoint. Duplicates kept.
+# hook cwd. A span without `-C` is the prefix cwd itself. Also one line per
+# unquoted `gh pr create` (the cwd before THAT occurrence): `( cd X && true );
+# gh pr create` restores at `)`; `( cd X && gh pr create )` keeps X. Truncating
+# at the FIRST `gh pr create` would false-allow
+# `( cd X && gh pr create ); gh pr create` from a gated cwd. Git spans AND a
+# later `gh pr create` are both emitted (a later gh after `git push` must not
+# inherit the first target). No unquoted publish span → leading-cd endpoint.
+# Duplicates kept.
 hook_target_dirs() {
   local cmd="${1-}" cwd="${2-}" sub="${3-}" view spans m prefix rel rest consumed prefix_cwd emitted
   view=$(_hook_view_semi "$cmd")
   spans=$(_hook_git_spans_in_view "$view" "$sub")
-  if [ -z "$spans" ]; then
-    prefix="$view"
-    case "$view" in *gh*) prefix=$(printf '%s' "$view" | sed -E 's/gh[[:space:]]+pr[[:space:]]+create.*//') ;; esac
-    _hook_cwd_after_prefix "$prefix" "$cwd"; printf '\n'; return 0
+  emitted=""
+  if [ -n "$spans" ]; then
+    rest="$view"; consumed=""
+    while IFS= read -r m; do
+      [ -n "$m" ] || continue
+      rel="${rest%%"$m"*}"
+      prefix="${consumed}${rel}"
+      consumed="${prefix}${m}"
+      rest="${rest#"$rel$m"}"
+      # A span whose `git` sits inside an unclosed quote is quoted TEXT (a commit
+      # message, a -m arg), not a command — skip it (ALI-34 review). Real pushes
+      # keep an unquoted `git`, so a quoted `-C` dir is still read below.
+      _hook_ends_open_quote "$prefix" && continue
+      prefix_cwd=$(_hook_cwd_after_prefix "$prefix" "$cwd")
+      if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
+        _hook_span_target_dir "$m" "$cmd" "$prefix_cwd"; printf '\n'
+      else
+        printf '%s\n' "$prefix_cwd"
+      fi
+      emitted=1
+    done <<EOF
+$spans
+EOF
   fi
-  rest="$view"; consumed=""; emitted=""
-  while IFS= read -r m; do
-    [ -n "$m" ] || continue
+  rest="$view"; consumed=""
+  while :; do
+    m=$(printf '%s' "$rest" | grep -oE 'gh[[:space:]]+pr[[:space:]]+create' 2>/dev/null | head -1)
+    [ -n "$m" ] || break
     rel="${rest%%"$m"*}"
     prefix="${consumed}${rel}"
     consumed="${prefix}${m}"
     rest="${rest#"$rel$m"}"
-    # A span whose `git` sits inside an unclosed quote is quoted TEXT (a commit
-    # message, a -m arg), not a command — skip it (ALI-34 review). Real pushes
-    # keep an unquoted `git`, so a quoted `-C` dir is still read below.
     _hook_ends_open_quote "$prefix" && continue
-    prefix_cwd=$(_hook_cwd_after_prefix "$prefix" "$cwd")
-    if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
-      _hook_span_target_dir "$m" "$cmd" "$prefix_cwd"; printf '\n'
-    else
-      printf '%s\n' "$prefix_cwd"
-    fi
-    emitted=1
-  done <<EOF
-$spans
-EOF
-  # Every span was quoted text (no real push) → behave like the no-span case.
-  [ -n "$emitted" ] || {
-    prefix="$view"
-    case "$view" in *gh*) prefix=$(printf '%s' "$view" | sed -E 's/gh[[:space:]]+pr[[:space:]]+create.*//') ;; esac
     _hook_cwd_after_prefix "$prefix" "$cwd"; printf '\n'
-  }
+    emitted=1
+  done
+  [ -n "$emitted" ] || { _hook_cwd_after_prefix "$view" "$cwd"; printf '\n'; }
   return 0
 }
 # _hook_dir_token_unexpandable <token>: true (rc 0) iff the quote-stripped token

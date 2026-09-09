@@ -195,3 +195,8 @@ allow	$REPO	( cd $WT && gh pr create --fill )	ALI-35 TP-003: gh via subshell cd 
 deny	$REPO	( cd $WT && echo $(true) foo ); git push	ALI-35 review: well-masked $(…) then a WORD then a REAL closer must still restore → deny
 deny	$WT	( cd $REPO; f() { echo; }; git push )	ALI-35 review: POSIX f() inside a subshell must not pop the cwd stack → deny
 deny	$REPO	( cd $WT && true ); gh pr create --fill	ALI-35 review: leading-cd must unwind an open subshell when it hits other → deny
+deny	$REPO	( cd $WT && echo $(true) ";;" ); git push	ALI-35 review: quoted ;; must not mark a real closer as leaky → deny
+deny	$WT	( cd $REPO; f () { echo; }; git push )	ALI-35 review: POSIX f () with space before () must not pop the stack → deny
+deny	$REPO	( cd $WT && gh pr create --fill ); gh pr create --fill	ALI-35 review: later gh pr create after a subshell must be judged too → deny
+deny	$WT	( cd $REPO; function f () { echo; }; git push )	ALI-35 review: function f () with space before () must not pop the stack → deny
+deny	$REPO	( cd $WT && git push ); gh pr create --fill	ALI-35 review: gh after a git-push span must still be judged (not inherit the first target) → deny

@@ -23,3 +23,4 @@ deny	$T/zoneA/repoA	git clone git@github.com:x/y.git $T/zoneB/y	clone into the o
 deny	$T/notrepo	git clone git@github.com:x/y.git	clone while outside every tree lands outside every tree
 allow	$T/zoneA/repoA	git clone	no url: nothing to judge
 allow	$T/zoneA/repoA	git pull	not a clone
+deny	$REPO	( cd $T/zoneA/repoA && git worktree add /tmp/x )	ALI-35: subshell cd into zone A, target outside every tree → deny (shared leading-cd helper; was allow: base stayed at $REPO, no policy)

@@ -156,3 +156,39 @@ deny	$WT	bash -c "git -C $WT push; cd $REPO && git -C . push"	ALI-34 review: rel
 # --- ALI-34 (review 2026-09-09): a git push inside a QUOTED arg is not a real push span (no false deny) ---
 allow	$REPO	git commit -m "wip; git push later" && git -C $WT push	ALI-34 review F2: git push in a commit message is not a real span → allow (real push targets approved wt; was a false deny)
 deny	$REPO	git commit -m "wip; git push later" && git push	ALI-34 review F2: quoted-message push ignored, but the REAL bare push from a gated cwd still denies
+# --- ALI-35 (2026-09-09): a cd inside a ONE-LEVEL brace group or subshell before a bare push is followed ---
+# `{ cd X && git push; }` runs in the current shell and `( cd X && git push )` pushes inside the cd'd subshell; both resolved to the
+# OUTER cwd (the `{`/`(` was skipped, so the cd never sat at a recognised command position) → allow from an approved cwd.
+# Now every cd walk sees through a one-level group opener; a subshell's cd is restored at its `)`; a brace group's persists.
+deny	$WT	{ cd $REPO && git push; }	ALI-35 AC1: brace-group cd into gated + bare push → deny (was allow)
+deny	$WT	( cd $REPO && git push )	ALI-35 AC2: subshell cd into gated + bare push → deny (was allow)
+deny	$WT	{cd $REPO && git push;}	ALI-35: glued brace opener → deny (over-approximates bash word rule; fail-closed)
+deny	$WT	(cd $REPO && git push)	ALI-35: glued subshell opener → deny
+ask	$WT	{ cd "$WORKTREE" && git push; }	ALI-35 AC3: unexpandable cd hop inside a brace group → ask (was allow: hop invisible)
+ask	$WT	( cd "$WORKTREE" && git push )	ALI-35 AC3: unexpandable cd hop inside a subshell → ask
+deny	$REPO	{ cd /nonexistent && git push; }	ALI-35 AC3: missing dir inside a group → fail toward cwd (gated) → deny
+allow	$REPO	{ cd $WT && git push; }	ALI-35: brace-group cd into approved from a GATED cwd → allow (target, not outer cwd, decides; was a false deny)
+allow	$REPO	( cd $WT && git push )	ALI-35: subshell cd into approved from a gated cwd → allow (was a false deny)
+deny	$WT	git -C $WT push; { cd $REPO && git push; }	ALI-35: ALI-34 shape — approved span, then an intervening group cd into gated → deny
+deny	$WT	{ cd $REPO && git -C . push; }	ALI-35: relative -C composes against the group prefix cwd → deny
+deny	$WT	{ cd $WT && git push; }; { cd $REPO && git push; }	ALI-35: sibling groups, the LATER one gated → deny (siblings are one level; both visible)
+deny	$WT	( cd $REPO && git push ); ( cd $WT && git push )	ALI-35: sibling subshells, the FIRST one gated → deny
+allow	$REPO	{ cd $WT && git push; }; git push	ALI-35: a brace group cd PERSISTS — the second bare push runs in the approved tree → allow
+deny	$REPO	( cd $WT && git push ); git push	ALI-35 guard: a subshell cd is SCOPED — the second bare push runs in the gated cwd → deny (green today; must not regress)
+deny	$WT	( cd $REPO && echo ")" && git push )	ALI-35: a quoted ")" inside the subshell does not close it → deny
+deny	$WT	( cd $REPO && echo $(pwd) && git push )	ALI-35: balanced $(pwd) inside a subshell is masked, not a closer → deny
+deny	$WT	( cd $REPO && echo $(case x in y) echo ;; esac) && git push )	ALI-35 attack-1: case-pattern ) inside $(…) must not close the subshell → deny (was a fail-open if [^)]* skipped $( )
+deny	$REPO	( cd $WT && echo $(pwd) ); git push	ALI-35: well-masked $(pwd) then a REAL closer, later bare push is the gated cwd → deny (restore still happens)
+deny	$REPO	( ( cd $WT ); git push )	ALI-35 attack-2: nested subshell cd must not leak to the outer subshell push → deny (cwd stack)
+deny	$REPO	$(true) && ( cd $WT ); git push	ALI-35 attack-2: $__CMDSUB__ then a REAL subshell closer must still restore → deny
+deny	$REPO	function f { cd $WT; }; git push	ALI-35 attack-2: function-keyword body is only DEFINED → deny
+deny	$REPO	f() { cd $WT; }; git push	ALI-35 guard: a function body is only DEFINED — its cd does not move the push → deny (green today; must not regress)
+allow	$WT	f() { cd $REPO; }; git push	ALI-35 guard: same from the approved cwd → allow (no false deny)
+deny	$WT	{ cd $REPO && bash -c "git push"; }	ALI-35: nested-body base cwd (hook_leading_cd_dir) follows the group cd → deny (was allow)
+allow	$REPO	( cd $WT && bash -c "git push" )	ALI-35: nested body inside a subshell cd'd to approved → allow (was a false deny)
+deny	$REPO	( cd $WT; ); bash -c "git push"	ALI-35 guard: leading chain — the subshell cd does not leak to the body → deny (green today; must not regress)
+deny	$WT	bash -c "{ cd $REPO && git push; }"	ALI-35: group cd INSIDE a nested body → deny (the body walk shares the helpers)
+deny	$WT	{ cd $REPO && gh pr create --fill; }	ALI-35: gh pr create (no git-push span) via a group cd → deny (leading-chain path)
+ask	$WT	( cd "$WORKTREE" && gh pr create --fill )	ALI-35: gh pr create via an unexpandable group cd → ask
+allow	$REPO	{ cd $WT && gh pr create --fill; }	ALI-35 TP-003: gh via brace-group cd into approved from gated → allow (leading-chain path)
+allow	$REPO	( cd $WT && gh pr create --fill )	ALI-35 TP-003: gh via subshell cd into approved from gated → allow

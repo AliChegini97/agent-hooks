@@ -384,7 +384,13 @@ hook_leading_cd_dir() {
 # separator followed by `git … <sub>` (`"x; git -C /d push"`): the one-level
 # model accepts that on the fail-safe side (a spurious ask/deny, never an allow).
 _hook_view_semi() {
-  hook_code_view "${1-}" | tr '\n' ';'
+  # A separator glued to the next `git` (`push;git`; a newline is `;` after tr)
+  # would be CONSUMED as the previous span's terminator and hide that next span
+  # from grep -o: give it its own space. Only `<sep>git<ws>` is touched, so a
+  # -C/cd token is never rewritten and hook_leading_cd_dir's `&&`/`;` chain
+  # (which does not use this view) is unaffected. Shared by spans, dirs, and
+  # unexpandable so they cannot disagree.
+  hook_code_view "${1-}" | tr '\n' ';' | sed -E 's/([;&|])(git[[:space:]])/\1 \2/g'
 }
 _hook_git_spans_in_view() {
   local view="${1-}" sub="${2-}"

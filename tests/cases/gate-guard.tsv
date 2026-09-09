@@ -144,3 +144,9 @@ deny	$WT	bash -c "git -C $WT push; cd $REPO && git push"	ALI-34 F1: same interve
 ask	$WT	git -C $WT push; cd "$WORKTREE" && git push	ALI-34 F1: later bare push after unexpandable intervening cd → ask (not silent allow)
 deny	$WT	git push; cd $REPO && git push	ALI-34: identical bare-push spans; later intervening cd into gated → deny (prefix must advance past the first git push)
 ask	$WT	git push; cd "$WORKTREE" && git push	ALI-34: identical bare-push spans; unexpandable intervening cd → ask
+# A separator glued to the next git (push;git — a newline becomes ";" in the view) was CONSUMED as the previous span's terminator
+# and hid the next span from every all-span helper (hook_target_dirs AND hook_target_unexpandable). Rows use a literal \n (expand() printf %b).
+deny	$WT	git -C $WT push\ngit -C $REPO push	ALI-34: newline between the two pushes → deny (span after a newline was invisible)
+deny	$WT	git -C $WT push;git -C $REPO push	ALI-34: ";" with no space between the two pushes → deny
+ask	$WT	git push\ngit -C "$WORKTREE" push	ALI-27/34: unexpandable -C on a push after a NEWLINE → ask (was allow: the span was invisible to hook_target_unexpandable)
+deny	$WT	git -C $WT push&&git -C $REPO push	ALI-34 (review F2): "&&" with no spaces between the two pushes → deny (glued-separator guard)

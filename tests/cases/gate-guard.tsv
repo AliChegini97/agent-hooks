@@ -102,3 +102,25 @@ ask	$WT	git -C $(dirname /a/b) push	ALI-32: unquoted $() -C target with whitespa
 deny	$REPO	git -C $(dirname /a/b) push	ALI-32: same unquoted $() -C target from a gated cwd → deny
 ask	$WT	cd $(dirname /a/b) && git push	ALI-32: unquoted $() cd target with whitespace → ask
 ask	$WT	git -C "$(echo ")")" push	ALI-32: literal ) inside a quoted string within the sub → ask (not a silent allow)
+
+# --- ALI-28/29/30 (2026-09-08): a publish inside a nested shell body resolves its target from the BODY (per body), not the outer cwd ---
+# Detection already descends one level; resolution now evaluates the OUTER command AND each publishing local-shell body (bash/sh/zsh -c, eval;
+# NOT ssh, whose -C is a remote path), most-restrictive wins (deny>ask>allow). From cwd $WT (approved) a body -C into gated $REPO must DENY.
+deny	$WT	bash -c "git -C $REPO push"	ALI-28: nested-body literal -C into gated repo → deny (was allow)
+deny	$WT	bash -c "git -C $REPO push origin ach/pending"	ALI-28: nested-body -C with push args → deny
+ask	$WT	bash -c "git -C $WORKTREE push"	ALI-28: nested-body unexpandable -C token → ask (ALI-27 rule on the body)
+allow	$REPO	bash -c "git -C $WT push"	ALI-28: nested-body -C into approved worktree → allow (target, not cwd, decides)
+deny	$WT	eval "git -C $REPO push"	ALI-28: eval body -C into gated repo → deny
+deny	$WT	sh -c "cd $REPO && git push"	ALI-28: nested-body cd prefix into gated repo → deny
+ask	$WT	bash -c "cd $WORKTREE && git push"	ALI-28: nested-body unexpandable cd hop → ask
+allow	$REPO	bash -c "cd $WT && git push"	ALI-28: nested-body cd into approved worktree → allow
+deny	$WT	cd $REPO && bash -c "git push"	ALI-28 BLOCKER: outer cd into gated + bare body push → deny (effective cwd; regression guard)
+allow	$REPO	cd $WT && bash -c "git push"	ALI-28: outer cd into approved + body push → allow (no false-deny)
+deny	$WT	bash -c "git -C $WT push"; bash -c "git -C $REPO push"	ALI-28: multi-body, later body gated → deny (every body evaluated)
+deny	$REPO	bash -c "git -C $WT push"; bash -c "git -C $REPO push"	ALI-28: multi-body from gated cwd → deny (outer candidate)
+allow	$WT	ssh host "git -C $REPO push"	ALI-28: ssh body -C is a REMOTE path, not resolved locally → allow (no new false-deny)
+deny	$REPO	ssh host "git -C $WT push"	ALI-28: ssh push from gated cwd → deny via outer candidate (unchanged)
+# --- ALI-28 review follow-ups (2026-09-08): compound multi-site commands (silent-failure/code-review) ---
+deny	$REPO	git -C $WT push; bash -c "git push"	ALI-28: top-level -C push + bare body push runs in gated cwd → deny (body_cwd is the cd endpoint, not the -C target)
+deny	$REPO	ssh host "git push"; bash -c "git -C $WT push"	ALI-28: ssh publish from gated cwd is judged even when a local body coexists → deny
+allow	$WT	ssh host "git push"; bash -c "git -C $WT push"	ALI-28: same shape from approved cwd → allow (ssh cwd-context and body both approved)

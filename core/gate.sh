@@ -17,10 +17,14 @@
 #
 # The target repo is resolved with hook_target_dir: `git -C <dir>` wins, then
 # a leading `cd <dir> &&`/`;` prefix, else the agent's cwd (stdin cwd, which
-# follows worktrees — CLAUDE_PROJECT_DIR does not). Publish commands are
-# matched as COMMANDS (quoted strings and heredoc bodies ignored), so a commit
-# message that mentions "git push" is not a push. `git push --dry-run` still
-# denies: a dry run reveals the intent to publish and the rule stays simple.
+# follows worktrees — CLAUDE_PROJECT_DIR does not). A publish inside a one-level
+# nested LOCAL-shell body (bash/sh/zsh -c, eval) is resolved from THAT body,
+# against the outer leading-cd endpoint: the gate evaluates the outer command
+# AND every publishing body and takes the most restrictive of deny>ask>allow, so
+# `bash -c "git -C <gated> push"` from a non-gated cwd is caught (ALI-28). Publish
+# commands are matched as COMMANDS (quoted strings and heredoc bodies ignored),
+# so a commit message that mentions "git push" is not a push. `git push
+# --dry-run` still denies: a dry run reveals the intent to publish.
 # Input: HOOK_COMMAND, HOOK_CWD. Output: core protocol (docs/CONTRACT.md).
 set -u
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/hooklib.sh"
@@ -32,7 +36,7 @@ cmd="${HOOK_COMMAND:-}"; cwd="${HOOK_CWD:-$PWD}"
 # including inside a one-level nested shell body (`bash -c "…"`, `eval "…"`,
 # `ssh host "…"`), which really executes. Deeper nesting is not a concern of
 # this guardrail.
-is_publish=0
+is_publish=0; outer_pub=0
 _pub() { hook_is_git_subcommand "$1" 'push' || hook_is_gh_subcommand "$1" 'pr[[:space:]]+create'; }
 # A command substitution ($(…)/backtick) in the -C/cd TARGET carries whitespace
 # that leaks through hook_code_only and breaks the git…push span, so detect on
@@ -40,7 +44,8 @@ _pub() { hook_is_git_subcommand "$1" 'push' || hook_is_gh_subcommand "$1" 'pr[[:
 # detections — a real push embedded in an unquoted sub (`echo $(git push)`) is
 # still caught by the raw pass — so it can never HIDE a publish.
 is_publish_text() { _pub "$1" || _pub "$(hook_mask_cmdsubs "$1")"; }
-is_publish_text "$cmd" && is_publish=1
+# outer_pub: a TOP-LEVEL publish (quotes emptied, so a nested body never sets it).
+is_publish_text "$cmd" && { is_publish=1; outer_pub=1; }
 if [ "$is_publish" != 1 ]; then
   while IFS= read -r body; do
     [ -n "$body" ] || continue
@@ -51,61 +56,125 @@ EOF
 fi
 [ "$is_publish" = 1 ] || { printf 'decision\tallow\n'; exit 0; }
 
-# Gate 2a: a publish whose target directory is given by an unexpandable token
+# This command publishes. Resolve the SHIP-GATE decision for EVERY place it can
+# publish and take the most restrictive (deny > ask > allow). Detection above
+# descends one level into a nested body; resolution must too, or a
+# `bash -c "git -C <gated> push"` resolves its target from the OUTER command (no
+# -C there → cwd) and slips past from a non-gated cwd (ALI-28).
+#
+# Two kinds of publish site:
+#   - each publishing LOCAL-shell body (bash/sh/zsh -c, eval) is judged by ITS
+#     OWN resolved target (`-C`/`cd` against the outer leading-cd endpoint), so
+#     `bash -c "git -C <approved> push"` from a gated cwd correctly ALLOWs — the
+#     body redirects the push and the gated cwd is not its target;
+#   - the OUTER command in the base cwd — the pre-ALI-28 single-site decision —
+#     evaluated for a TOP-LEVEL publish, OR a publish that is neither top-level
+#     nor a local body (an `ssh host "…"` body: a remote push we judge against
+#     the local cwd rather than resolving its remote `-C`, exactly as before).
+#     SKIPPED when the only publishes are local bodies, so the cwd never
+#     over-denies a body that redirects elsewhere.
+# A push whose true target is a gated repo is caught by whichever site resolves
+# to it; the cwd decides only for a non-redirecting in-cwd push.
+TAB=$(printf '\t')
+
+# _gate_decide <resolve-string> <base-cwd> → one line: `allow`, `ask<TAB><token>`
+# or `deny<TAB><issue>`. This is Gate 2a + Gate 2 + Gate 3 for ONE publish site.
+#
+# Gate 2a — a publish whose target directory is given by an unexpandable token
 # ($VAR, ${VAR}, $(…), backtick) cannot be resolved here, so hook_target_dir
-# below answers with cwd — under Cursor the orchestrator's checkout, where no
-# plan exists — silently allowing a push whose real target may be a gated
-# worktree. We cannot PROVE the target is gated (the token may point at an
-# approved tree), so we do not deny; we refuse to *allow* on a guess. Every
-# `allow` exit past this point becomes `ask` (naming the token) when the target
-# is unexpandable; a `deny` (the fallback cwd itself IS gated) still denies.
-# Non-publish guards keep hook_target_dir's fail-toward-cwd unchanged.
-utok=$(hook_target_unexpandable "$cmd" "$cwd" 'push') || utok=""
-# is_publish (above) can see through a command substitution in the -C/cd target
-# that raw extraction cannot span — an unquoted $(…) with whitespace, nested
-# backticks, or a ')' inside a quoted string within a sub. Detection would then
-# outrun this ask-safety (publish recognized, yet allowed on the cwd fallback).
-# Re-extract from the command-sub-masked command: a $__CMDSUB__ landing in a
-# -C/cd position is itself an unexpandable target → ask (ALI-32). The token is
-# only in -C/cd positions (hook_target_unexpandable ignores positional args), so
-# a sub elsewhere (git push origin $(rev)) does not spuriously ask.
-if [ -z "$utok" ] && hook_target_unexpandable "$(hook_mask_cmdsubs "$cmd")" "$cwd" 'push' >/dev/null 2>&1; then
-  utok='a command substitution'
-fi
-pub_allow() {   # allow, unless the target is unexpandable → ask
-  if [ -n "$utok" ]; then
-    printf 'decision\task\nreason\t%s\n' \
-      "SHIP GATE: cannot resolve this publish's target directory — it is given by '$utok', which embeds a shell expansion, so .plans/<branch>.approved in the target repo cannot be verified. Re-run with a literal absolute path for -C/cd (e.g. git -C /abs/worktree push), or confirm this push is intended."
-  else
-    printf 'decision\tallow\n'
+# answers with the base cwd — under Cursor the orchestrator's checkout, where no
+# plan exists — which would silently allow a push whose real target may be a
+# gated worktree. We cannot PROVE the target is gated (the token may point at an
+# approved tree), so we do not deny; we refuse to *allow* on a guess → `ask`
+# (naming the token). A resolved target that IS gated (the cwd fallback included)
+# still `deny`s below — the stronger decision wins.
+_gate_decide() {
+  local rf="${1-}" bcwd="${2-}" utok target wt branch issue root
+  utok=$(hook_target_unexpandable "$rf" "$bcwd" 'push') || utok=""
+  # is_publish can see through a command substitution in the -C/cd target that
+  # raw extraction cannot span — an unquoted $(…) with whitespace, nested
+  # backticks, or a ')' inside a quoted string within a sub. Re-extract from the
+  # command-sub-masked string so a $__CMDSUB__ landing in a -C/cd position
+  # surfaces as an unexpandable target → ask (ALI-32). Positional args are
+  # ignored, so a sub elsewhere (git push origin $(rev)) does not spuriously ask.
+  if [ -z "$utok" ] && hook_target_unexpandable "$(hook_mask_cmdsubs "$rf")" "$bcwd" 'push' >/dev/null 2>&1; then
+    utok='a command substitution'
   fi
-  exit 0
+  # Gate 2: resolve the repo the command targets. A target inside a .git dir
+  # (`cd repo/.git && git push`) maps back to its work tree.
+  target=$(hook_target_dir "$rf" "$bcwd" 'push')
+  if [ -n "$target" ] && [ -d "$target" ]; then
+    if ! hook_in_git_repo "$target"; then
+      wt=$(hook_work_tree_of "$target") || wt=""
+      [ -n "$wt" ] && target="$wt"
+    fi
+    if hook_in_git_repo "$target"; then
+      branch=$(hook_branch "$target") || branch=""       # detached HEAD → no branch → not gated
+      issue=$(basename "$branch" 2>/dev/null) || issue=""
+      root=$(hook_repo_root "$target") || root=""
+      # Gate 3: active plan without its approval marker → deny.
+      if [ -n "$branch" ] && [ -n "$issue" ] && [ -n "$root" ] \
+         && [ -f "$root/.plans/$issue.md" ] && [ ! -f "$root/.plans/$issue.approved" ]; then
+        printf 'deny%s%s' "$TAB" "$issue"; return 0
+      fi
+    fi
+  fi
+  [ -n "$utok" ] && { printf 'ask%s%s' "$TAB" "$utok"; return 0; }
+  printf 'allow'
 }
 
-# Gate 2: resolve the repo the command targets and its branch. A target inside
-# a .git directory (`cd repo/.git && git push`) maps back to its work tree.
-target=$(hook_target_dir "$cmd" "$cwd" 'push')
-[ -n "$target" ] && [ -d "$target" ] || pub_allow
-if ! hook_in_git_repo "$target"; then
-  wt=$(hook_work_tree_of "$target") || wt=""
-  [ -n "$wt" ] && target="$wt"
+final=allow; final_issue=""; final_tok=""
+_absorb() {   # fold one _gate_decide result in: deny wins over ask wins over allow
+  local line="${1-}" dec pay
+  dec="${line%%$TAB*}"; pay="${line#*$TAB}"; [ "$dec" = "$line" ] && pay=""
+  case "$dec" in
+    deny) final=deny; [ -n "$final_issue" ] || final_issue="$pay" ;;
+    ask)  [ "$final" = deny ] || { final=ask; [ -n "$final_tok" ] || final_tok="$pay"; } ;;
+  esac
+}
+
+# Each publishing local-shell body, judged against the cwd its leading outer
+# `cd` chain lands in (body_cwd = hook_leading_cd_dir, which follows only `cd`
+# hops and ignores a top-level `git -C` — a `-C` redirects one command, it does
+# NOT change the shell's cwd the body inherits). So `cd <gated> && bash -c "git
+# push"` denies, `cd <approved> && bash -c "git push"` allows, and a preceding
+# `git -C <approved> push` does not fool a bare body push into looking approved.
+body_cwd=$(hook_leading_cd_dir "$cmd" "$cwd")
+while IFS= read -r body; do
+  [ -n "$body" ] || continue
+  is_publish_text "$body" && _absorb "$(_gate_decide "$body" "$body_cwd")"
+done <<EOF
+$(hook_local_shell_bodies "$cmd")
+EOF
+# Does an ssh body publish? An ssh push runs on a REMOTE host, so we never
+# resolve its remote `-C` locally, but a push ISSUED from a gated cwd is still
+# judged against that cwd (as before) via the base-cwd candidate below. This is
+# tracked independently of the local bodies so that a local body publishing
+# alongside an ssh body (`ssh host "git push"; bash -c "git -C <approved> push"`)
+# cannot silently drop the ssh cwd check.
+ssh_pub=0
+while IFS= read -r sbody; do
+  [ -n "$sbody" ] || continue
+  is_publish_text "$sbody" && { ssh_pub=1; break; }
+done <<EOF
+$(hook_ssh_bodies "$cmd")
+EOF
+# The base-cwd candidate (pre-ALI-28 decision): evaluated for a TOP-LEVEL publish
+# or an ssh-body publish — both judged against the base cwd, not a redirecting
+# local `-C`. A local body that redirects via its own `-C` is judged only by that
+# resolved target, so a gated cwd never over-denies it.
+if [ "$outer_pub" = 1 ] || [ "$ssh_pub" = 1 ]; then
+  _absorb "$(_gate_decide "$cmd" "$cwd")"
 fi
-hook_in_git_repo "$target" || pub_allow
 
-# Detached HEAD (rebase, bisect) → not a ship-issue branch → allow.
-branch=$(hook_branch "$target") || branch=""
-[ -n "$branch" ] || pub_allow
-issue=$(basename "$branch" 2>/dev/null) || issue=""
-[ -n "$issue" ] || pub_allow
-
-root=$(hook_repo_root "$target") || root=""
-[ -n "$root" ] || pub_allow
-
-# Gate 3: active plan without its approval marker → deny.
-if [ -f "$root/.plans/$issue.md" ] && [ ! -f "$root/.plans/$issue.approved" ]; then
-  printf 'decision\tdeny\nreason\t%s\n' \
-    "BLOCKED by SHIP GATE: .plans/$issue.approved not found. This branch has an active ship-issue plan; get the user's explicit SHIP GATE approval, then: touch .plans/$issue.approved and retry."
-  exit 0
-fi
-
-pub_allow
+case "$final" in
+  deny)
+    printf 'decision\tdeny\nreason\t%s\n' \
+      "BLOCKED by SHIP GATE: .plans/$final_issue.approved not found. This branch has an active ship-issue plan; get the user's explicit SHIP GATE approval, then: touch .plans/$final_issue.approved and retry." ;;
+  ask)
+    printf 'decision\task\nreason\t%s\n' \
+      "SHIP GATE: cannot resolve this publish's target directory — it is given by '$final_tok', which embeds a shell expansion, so .plans/<branch>.approved in the target repo cannot be verified. Re-run with a literal absolute path for -C/cd (e.g. git -C /abs/worktree push), or confirm this push is intended." ;;
+  *)
+    printf 'decision\tallow\n' ;;
+esac
+exit 0

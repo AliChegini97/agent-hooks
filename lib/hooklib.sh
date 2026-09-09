@@ -232,7 +232,31 @@ hook_shell_bodies() {
   # From the comment- and heredoc-free view (quotes kept): a `bash -c "…"` that
   # only appears inside a heredoc body or a comment is not executed.
   hook_code_view "${1-}" \
-    | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+|ssh[[:space:]]+([^[:space:]]+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
+    | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+|ssh[[:space:]]+([^[:space:]"'\'']+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
+    | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
+}
+# hook_local_shell_bodies <cmd>: hook_shell_bodies WITHOUT the ssh alternative —
+# only the bodies handed to a shell that runs on THIS machine (`bash|sh|zsh -c
+# "…"`, `eval "…"`). A publish gate that resolves a body's `-C`/`cd` against the
+# LOCAL filesystem must use this: an `ssh host "…"` body executes on the remote,
+# where its `-C` is a remote path, so resolving it here is meaningless and could
+# spuriously flag a local path that happens to collide. ssh bodies are still
+# DETECTED as publishes via hook_shell_bodies (a push from a gated cwd still
+# denies); they are only excluded from LOCAL target resolution.
+hook_local_shell_bodies() {
+  hook_code_view "${1-}" \
+    | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
+    | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
+}
+# hook_ssh_bodies <cmd>: the COMPLEMENT — only the `ssh host "…"` bodies (the ssh
+# alternative hook_local_shell_bodies drops). The publish gate uses this to
+# notice that an ssh body publishes (a remote push it judges against the LOCAL
+# cwd, never resolving the remote `-C`) even when a local-shell body publishes in
+# the same command — so an innocuous `bash -c "git -C <approved> push"` alongside
+# an `ssh host "git push"` cannot silently disable the ssh cwd check.
+hook_ssh_bodies() {
+  hook_code_view "${1-}" \
+    | grep -oE '(^|[;&|(`[:space:]])(ssh[[:space:]]+([^[:space:]"'\'']+[[:space:]]+)+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
     | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
 }
 # hook_mask_cmdsubs <cmd>: replace each command substitution — a balanced `$(…)`
@@ -330,18 +354,36 @@ _hook_resolve_dir() {
   [ -d "$d" ] || { printf ''; return 1; }
   printf '%s' "$d"
 }
+# hook_leading_cd_dir <cmd> <cwd>: the directory a LEADING chain of `cd <dir>`
+# hops (separated by &&, ; or newline) lands in — ignoring any git `-C` (a `-C`
+# is a per-command redirect that does NOT change the shell's cwd). Each hop must
+# be a literal existing dir (relative hops resolve against the previous); an
+# unresolvable hop ($VAR, $(…), `cd -`, a missing dir) ends the chain → cwd. This
+# is the cwd a subsequent nested body actually runs in (core/gate.sh, ALI-28),
+# and the tail hook_target_dir falls back to when no `git -C` pins the target.
+hook_leading_cd_dir() {
+  local cmd="${1-}" cwd="${2-}" view rest d last=""
+  view=$(hook_code_view "$cmd" | tr '\n' ';')
+  rest="$view"
+  while :; do
+    d=$(printf '%s' "$rest" | sed -nE "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
+    [ -n "$d" ] || break
+    rest=$(printf '%s' "$rest" | sed -E "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
+    d=$(_hook_resolve_dir "$d" "${last:-$cwd}") || { last=""; break; }
+    last="$d"
+  done
+  printf '%s' "${last:-$cwd}"
+}
 # hook_target_dir <cmd> <cwd> [sub-ERE]: the directory a git/gh command targets.
 # Works on hook_code_view (comments and heredoc bodies gone, quotes kept), so
 # text in a comment or heredoc can never redirect the answer. With <sub-ERE>,
 # `-C` is read only from THAT git subcommand's own options (`git push; git -C /x
 # status` does not move the push); repeated `-C` compose. Otherwise a leading
-# chain of `cd <dir>` hops separated by &&, ; or newlines is followed while every
-# hop is a literal, existing directory (relative hops resolve against the
-# previous one). A hop that cannot be resolved — `$VAR`, `$(…)`, `cd -`, a
-# missing dir — ends the chain and the answer is cwd: absence of evidence is
-# never a guess (fail toward cwd).
+# chain of `cd <dir>` hops (hook_leading_cd_dir) is followed. A target that
+# cannot be resolved — `$VAR`, `$(…)`, `cd -`, a missing dir — ends the chain and
+# the answer is cwd: absence of evidence is never a guess (fail toward cwd).
 hook_target_dir() {
-  local cmd="${1-}" cwd="${2-}" sub="${3-}" view m d rest last="" base
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view m d base
   view=$(hook_code_view "$cmd" | tr '\n' ';')
   if [ -n "$sub" ]; then
     m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null | head -1)
@@ -359,15 +401,7 @@ $(printf '%s' "$m" | grep -oE -- "-C[[:space:]]*${GIT_DIR_TOKEN_RE}" | sed -E 's
 EOF
     printf '%s' "$base"; return 0
   fi
-  rest="$view"
-  while :; do
-    d=$(printf '%s' "$rest" | sed -nE "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
-    [ -n "$d" ] || break
-    rest=$(printf '%s' "$rest" | sed -E "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
-    d=$(_hook_resolve_dir "$d" "${last:-$cwd}") || { last=""; break; }
-    last="$d"
-  done
-  printf '%s' "${last:-$cwd}"
+  hook_leading_cd_dir "$cmd" "$cwd"
 }
 # _hook_dir_token_unexpandable <token>: true (rc 0) iff the quote-stripped token
 # cannot be resolved to a literal path here because it embeds a shell expansion
@@ -396,10 +430,13 @@ _hook_dir_token_unexpandable() {
 # hop after a missing/`cd -` hop is still caught. The publish gate uses this to
 # refuse to turn a target it cannot resolve into an allow. SCOPE (deliberate):
 # only a shell-expansion token ($/backtick) is reported. A bare `cd -`, a
-# missing literal dir, a relative `-C` under an unexpandable `cd` prefix, and a
-# target inside a nested `bash -c`/`eval` body all keep hook_target_dir's
-# fail-toward-cwd — "unresolvable target ⇒ ask" holds for the top-level
-# `-C`/`cd` shell-expansion case only, not universally.
+# missing literal dir, and a relative `-C` under an unexpandable `cd` prefix keep
+# hook_target_dir's fail-toward-cwd — "unresolvable target ⇒ ask" holds for the
+# `-C`/`cd` shell-expansion case, not universally. This helper does NOT descend
+# into a nested shell body; the publish gate handles a body-local publish by
+# RE-RUNNING this helper (and hook_target_dir) on the body string itself
+# (core/gate.sh, ALI-28), so `bash -c "git -C $VAR push"` still asks — a relative
+# body target under a leading outer `cd` is the residual.
 hook_target_unexpandable() {
   local cmd="${1-}" cwd="${2-}" sub="${3-}" view matches m d rest
   view=$(hook_code_view "$cmd" | tr '\n' ';')

@@ -228,6 +228,13 @@ hook_cmd_matches() {
 # `bash|sh|zsh -c "…"`, `eval "…"`, `ssh host "…"` — one level deep, one body per
 # line. Cores that gate a command shape test these too, so `bash -c "git push"`
 # is still a push. Not a sandbox: deeper nesting and unquoted bodies pass.
+_hook_local_shell_invocations_in() {  # view → full `bash -c "…"` / `eval "…"` matches
+  printf '%s' "${1-}" \
+    | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null
+}
+_hook_quoted_shell_body() {  # one invocation match → the quoted body text
+  printf '%s' "${1-}" | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
+}
 hook_shell_bodies() {
   # From the comment- and heredoc-free view (quotes kept): a `bash -c "…"` that
   # only appears inside a heredoc body or a comment is not executed.
@@ -244,8 +251,7 @@ hook_shell_bodies() {
 # DETECTED as publishes via hook_shell_bodies (a push from a gated cwd still
 # denies); they are only excluded from LOCAL target resolution.
 hook_local_shell_bodies() {
-  hook_code_view "${1-}" \
-    | grep -oE '(^|[;&|(`[:space:]])((ba|z)?sh[[:space:]]+-[a-z]*c[a-z]*[[:space:]]+|eval[[:space:]]+)("([^"\\]|\\.)*"|'\''[^'\'']*'\'')' 2>/dev/null \
+  _hook_local_shell_invocations_in "$(hook_code_view "${1-}")" \
     | sed -E -e 's/^[^"'\'']*["'\'']//' -e 's/["'\'']$//' -e 's/\\"/"/g'
 }
 # hook_ssh_bodies <cmd>: the COMPLEMENT — only the `ssh host "…"` bodies (the ssh
@@ -466,9 +472,14 @@ _hook_cd_walk() {
 # subshell's hops are scoped to it — `( cd X; ); …` lands back where it started
 # (the dir before the `(` is restored at the matching `)`) — a brace group's
 # hops persist. The first event that is neither a hop nor a delimiter ends the
-# chain (`f() { cd X; }` never starts one: `f(` is that event). This is the cwd
-# a subsequent nested body actually runs in (core/gate.sh, ALI-28), and the
-# tail hook_target_dir falls back to when no `git -C` pins the target.
+# chain (`f() { cd X; }` never starts one: `f(` is that event). Do NOT skip
+# `other` until a matching `)`: `( cd X && git worktree add /tmp/x )` and
+# `( cd X && bash -c "git push" )` need the cd inside the still-open
+# subshell. A nested body AFTER a closed subshell is the prefix walk in
+# core/gate.sh, not this helper. This is the cwd a subsequent nested body
+# actually runs in when it is still in the leading chain (core/gate.sh,
+# ALI-28), and the tail hook_target_dir falls back to when no `git -C` pins
+# the target.
 hook_leading_cd_dir() {
   local cmd="${1-}" cwd="${2-}" view ev tok d last="" sub_depth=0
   local -a sub_saved

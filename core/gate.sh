@@ -32,8 +32,9 @@
 # function body (`f() { cd X; }`) is only defined, never followed. This is
 # not a full shell: no pushd, no pipeline cwd, no if/loops. A publish inside a
 # one-level nested LOCAL-shell body (bash/sh/zsh -c, eval) is resolved from
-# THAT body (again every span in it), against the outer leading-cd endpoint as
-# the body's base cwd: the gate evaluates the outer command AND every publishing
+# THAT body (again every span in it), against the cwd at that invocation
+# (prefix walk of the text before `bash -c` / `eval`): the gate evaluates the
+# outer command AND every publishing
 # body and takes the most restrictive of deny>ask>allow, so `bash -c "git -C
 # <gated> push"` from a non-gated cwd is caught (ALI-28). Publish commands are
 # matched as COMMANDS (quoted strings and heredoc bodies ignored), so a commit
@@ -78,7 +79,7 @@ fi
 #
 # Two kinds of publish site:
 #   - each publishing LOCAL-shell body (bash/sh/zsh -c, eval) is judged by ITS
-#     OWN resolved target (`-C`/`cd` against the outer leading-cd endpoint), so
+#     OWN resolved target (`-C`/`cd` against the cwd at that invocation), so
 #     `bash -c "git -C <approved> push"` from a gated cwd correctly ALLOWs — the
 #     body redirects the push and the gated cwd is not its target;
 #   - the OUTER command in the base cwd — the pre-ALI-28 single-site decision —
@@ -157,19 +158,29 @@ _absorb() {   # fold one _gate_decide result in: deny wins over ask wins over al
   esac
 }
 
-# Each publishing local-shell body, judged against the cwd its leading outer
-# `cd` chain lands in (body_cwd = hook_leading_cd_dir, which follows only `cd`
-# hops — through a one-level `{`/`(` opener, ALI-35 — and ignores a top-level
-# `git -C`; a `-C` redirects one command, it does
-# NOT change the shell's cwd the body inherits). So `cd <gated> && bash -c "git
-# push"` denies, `cd <approved> && bash -c "git push"` allows, and a preceding
-# `git -C <approved> push` does not fool a bare body push into looking approved.
-body_cwd=$(hook_leading_cd_dir "$cmd" "$cwd")
-while IFS= read -r body; do
+# Each publishing local-shell body, judged against the cwd at THAT invocation
+# (`_hook_cwd_after_prefix` of the text before `bash -c` / `eval`), not the
+# leading-cd of the whole string. A leading `cd` chain still lands there
+# (`cd <gated> && bash -c "git push"`), a group opener is followed (ALI-35),
+# a body INSIDE `( cd X && bash -c "git push" )` inherits X, and a body AFTER
+# a closed subshell does not: `( cd <approved> && true ); bash -c "git push"`
+# restores at `)` (Bugbot). A preceding `git -C` does not change the shell
+# cwd the body inherits. hook_leading_cd_dir stays first-match (a `git`
+# inside a still-open subshell must not restore — worktree-guard).
+view=$(hook_code_view "$cmd" | tr '\n' ';')
+rest="$view"; consumed=""
+while IFS= read -r inv; do
+  [ -n "$inv" ] || continue
+  rel="${rest%%"$inv"*}"
+  prefix="${consumed}${rel}"
+  consumed="${prefix}${inv}"
+  rest="${rest#"$rel$inv"}"
+  body=$(_hook_quoted_shell_body "$inv")
   [ -n "$body" ] || continue
-  is_publish_text "$body" && _absorb "$(_gate_decide "$body" "$body_cwd")"
+  is_publish_text "$body" || continue
+  _absorb "$(_gate_decide "$body" "$(_hook_cwd_after_prefix "$prefix" "$cwd")")"
 done <<EOF
-$(hook_local_shell_bodies "$cmd")
+$(_hook_local_shell_invocations_in "$view")
 EOF
 # Does an ssh body publish? An ssh push runs on a REMOTE host, so we never
 # resolve its remote `-C` locally, but a push ISSUED from a gated cwd is still

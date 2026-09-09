@@ -200,3 +200,4 @@ deny	$WT	( cd $REPO; f () { echo; }; git push )	ALI-35 review: POSIX f () with s
 deny	$REPO	( cd $WT && gh pr create --fill ); gh pr create --fill	ALI-35 review: later gh pr create after a subshell must be judged too → deny
 deny	$WT	( cd $REPO; function f () { echo; }; git push )	ALI-35 review: function f () with space before () must not pop the stack → deny
 deny	$REPO	( cd $WT && git push ); gh pr create --fill	ALI-35 review: gh after a git-push span must still be judged (not inherit the first target) → deny
+deny	$REPO	( cd $WT && true ); bash -c "git push"	ALI-35 review: leading-cd must restore at ) even when a command follows the cd inside the subshell → deny

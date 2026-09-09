@@ -23,8 +23,14 @@
 # cwd), else the span is the prefix cwd itself, else the agent's cwd (stdin
 # cwd, which follows worktrees — CLAUDE_PROJECT_DIR does not). So `git -C
 # <approved> push; git -C <gated> push` denies from an approved cwd (ALI-34),
-# and `git -C <approved> push; cd <gated> && git push` denies too. This is not
-# a full shell: no subshells, no pushd, no pipeline cwd. A publish inside a
+# and `git -C <approved> push; cd <gated> && git push` denies too. A `cd`
+# inside a one-level `{ … }` brace group or `( … )` subshell at command
+# position is followed as well, so `{ cd <gated> && git push; }` and
+# `( cd <gated> && git push )` deny from an approved cwd (ALI-35); a
+# subshell's cd is scoped to it (`( cd <approved> && git push ); git push`
+# still judges the second push in the cwd), a brace group's persists, and a
+# function body (`f() { cd X; }`) is only defined, never followed. This is
+# not a full shell: no pushd, no pipeline cwd, no if/loops. A publish inside a
 # one-level nested LOCAL-shell body (bash/sh/zsh -c, eval) is resolved from
 # THAT body (again every span in it), against the outer leading-cd endpoint as
 # the body's base cwd: the gate evaluates the outer command AND every publishing
@@ -153,7 +159,8 @@ _absorb() {   # fold one _gate_decide result in: deny wins over ask wins over al
 
 # Each publishing local-shell body, judged against the cwd its leading outer
 # `cd` chain lands in (body_cwd = hook_leading_cd_dir, which follows only `cd`
-# hops and ignores a top-level `git -C` — a `-C` redirects one command, it does
+# hops — through a one-level `{`/`(` opener, ALI-35 — and ignores a top-level
+# `git -C`; a `-C` redirects one command, it does
 # NOT change the shell's cwd the body inherits). So `cd <gated> && bash -c "git
 # push"` denies, `cd <approved> && bash -c "git push"` allows, and a preceding
 # `git -C <approved> push` does not fool a bare body push into looking approved.

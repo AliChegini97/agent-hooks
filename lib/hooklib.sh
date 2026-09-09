@@ -354,24 +354,114 @@ _hook_resolve_dir() {
   [ -d "$d" ] || { printf ''; return 1; }
   printf '%s' "$d"
 }
+# _hook_cd_walk <text>: the ONE tokenizer behind every cd walk
+# (hook_leading_cd_dir, _hook_cwd_after_prefix, hook_target_unexpandable), so
+# the walks cannot disagree about what a hop is. Scans hook_mask_cmdsubs of
+# <text> (a hook_code_view, newlines already `;`) left to right so a
+# paren-balanced $(…) / backtick is $__CMDSUB__ and never a `)` event (ALI-32
+# awk; do NOT skip $(…) with [^)]* — that is the attack-1 fail-open). Prints
+# one event per line:
+#   cd<TAB><token>  a command-position `cd <token>` followed by && or ;
+#                   (CD_DIR_TOKEN_RE — quoted, $(…), backtick or bare token)
+#   ( ) { }         a one-level group delimiter at command position (ALI-35):
+#                   subshell open/close, brace-group open/close. A delimiter
+#                   inside an unclosed quote is text, not syntax — no event
+#                   (an `echo ")"` inside a subshell cannot close it). A `)`
+#                   after $__CMDSUB__ with a non-separator word in between is a
+#                   masker underspan leftover (`$(case x in y) …esac)`), not
+#                   a closer — consume it, emit nothing — UNLESS the tail after
+#                   $__CMDSUB__ contains unmatched `(`, in which case this `)`
+#                   closes that subshell (`$(true) && ( cd X )`, attack-2).
+#   function        bash `function name` (the `{` that follows opens a body)
+#   other           any other command segment, skipped through its separator
+# The skip stops at `)` so a subshell's close surfaces as its own event.
+# Not a shell simulator: pipelines, pushd/popd, if/loops are not modelled.
+# Always advances at least one char per iteration (a leading `&`/`|` is
+# consumed by the separator group).
+_hook_cmdsub_leaky_paren() {   # consumed text before a candidate `)` — rc 0 = underspan leftover
+  local pre="${1-}" tail opens closes
+  case "$pre" in *'$__CMDSUB__'*) ;; *) return 1 ;; esac
+  tail="${pre##*\$__CMDSUB__}"
+  printf '%s' "$tail" | grep -q '[^[:space:];&|()]' || return 1
+  opens=$(printf '%s' "$tail" | tr -cd '(' | wc -c | tr -d ' ')
+  closes=$(printf '%s' "$tail" | tr -cd ')' | wc -c | tr -d ' ')
+  [ "$opens" -gt "$closes" ] && return 1
+  return 0
+}
+# Every `case` guard below is a fork-free fast path for a regex that could not
+# have matched anyway (no `$(`/backtick ⇒ masking is the identity; no quote
+# character ⇒ the text cannot end inside one; a segment not starting `cd `/
+# `function ` cannot match an anchored ^cd/^function). This hook runs on every
+# Bash tool call, so the walk pays for a subprocess only when one is needed.
+_hook_cd_walk() {
+  local text rest pre d c
+  text="${1-}"
+  case "$text" in *'$('*|*'`'*) text=$(hook_mask_cmdsubs "$text") ;; esac
+  rest="$text"
+  while [ -n "$rest" ]; do
+    rest="${rest#"${rest%%[![:space:]]*}"}"
+    [ -n "$rest" ] || break
+    case "$rest" in
+      '('*|')'*|'{'*|'}'*)
+        c="${rest%"${rest#?}"}"; pre="${text%"$rest"}"; rest="${rest#?}"
+        if [ "$c" = ')' ] && _hook_cmdsub_leaky_paren "$pre"; then
+          continue
+        fi
+        case "$pre" in *[\"\']*) _hook_ends_open_quote "$pre" && continue ;; esac
+        printf '%s\n' "$c"
+        continue ;;
+    esac
+    case "$rest" in
+      cd[[:space:]]*)
+        d=$(printf '%s' "$rest" | sed -nE "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
+        if [ -n "$d" ]; then
+          rest=$(printf '%s' "$rest" | sed -E "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
+          printf 'cd\t%s\n' "$d"
+          continue
+        fi ;;
+      function[[:space:]]*)
+        if printf '%s' "$rest" | grep -Eq '^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*'; then
+          rest=$(printf '%s' "$rest" | sed -E 's/^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*//')
+          printf 'function\n'
+          continue
+        fi ;;
+    esac
+    printf 'other\n'
+    rest=$(printf '%s' "$rest" | sed -E 's/^[^;&|)]*([;&|]+)?//')
+  done
+}
 # hook_leading_cd_dir <cmd> <cwd>: the directory a LEADING chain of `cd <dir>`
 # hops (separated by &&, ; or newline) lands in — ignoring any git `-C` (a `-C`
 # is a per-command redirect that does NOT change the shell's cwd). Each hop must
 # be a literal existing dir (relative hops resolve against the previous); an
-# unresolvable hop ($VAR, $(…), `cd -`, a missing dir) ends the chain → cwd. This
-# is the cwd a subsequent nested body actually runs in (core/gate.sh, ALI-28),
-# and the tail hook_target_dir falls back to when no `git -C` pins the target.
+# unresolvable hop ($VAR, $(…), `cd -`, a missing dir) ends the chain → cwd. The
+# chain sees through one-level group syntax (ALI-35): `{ cd X && …; }` and
+# `( cd X && … )` both run their body in X, so an opener is transparent; a
+# subshell's hops are scoped to it — `( cd X; ); …` lands back where it started
+# (the dir before the `(` is restored at the matching `)`) — a brace group's
+# hops persist. The first event that is neither a hop nor a delimiter ends the
+# chain (`f() { cd X; }` never starts one: `f(` is that event). This is the cwd
+# a subsequent nested body actually runs in (core/gate.sh, ALI-28), and the
+# tail hook_target_dir falls back to when no `git -C` pins the target.
 hook_leading_cd_dir() {
-  local cmd="${1-}" cwd="${2-}" view rest d last=""
+  local cmd="${1-}" cwd="${2-}" view ev tok d last="" sub_depth=0
+  local -a sub_saved
   view=$(hook_code_view "$cmd" | tr '\n' ';')
-  rest="$view"
-  while :; do
-    d=$(printf '%s' "$rest" | sed -nE "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
-    [ -n "$d" ] || break
-    rest=$(printf '%s' "$rest" | sed -E "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
-    d=$(_hook_resolve_dir "$d" "${last:-$cwd}") || { last=""; break; }
-    last="$d"
-  done
+  while IFS=$'\t' read -r ev tok; do
+    case "$ev" in
+      cd)  d=$(_hook_resolve_dir "$tok" "${last:-$cwd}") || { last=""; break; }
+           last="$d" ;;
+      '(') sub_depth=$((sub_depth + 1)); sub_saved[$sub_depth]="$last" ;;
+      ')') if [ "$sub_depth" -gt 0 ]; then
+             last="${sub_saved[$sub_depth]}"
+             sub_depth=$((sub_depth - 1))
+           fi ;;
+      '{'|'}') ;;
+      *)   break ;;
+    esac
+  done <<EOF
+$(_hook_cd_walk "$view")
+EOF
   printf '%s' "${last:-$cwd}"
 }
 # _hook_git_spans <cmd> [sub-ERE]: every `git [opts] <sub>` span (or, with no
@@ -407,29 +497,45 @@ _hook_git_spans() {
   _hook_git_spans_in_view "$(_hook_view_semi "$1")" "${2-}"
 }
 # _hook_cwd_after_prefix <prefix> <cwd>: cwd a later no-`-C` span inherits after
-# the prefix runs. Command-position `cd <token> (&&|;)` (same CD_DIR_TOKEN_RE
-# as hook_leading_cd_dir) updates the running dir; any other command is skipped.
-# Unresolvable hop ($VAR / missing dir / cd -) ends that hop at <cwd> (fail
-# toward cwd). Not a shell simulator: no subshells, no pushd, no pipeline cwd.
-# ALI-34 F1: `git -C <approved> push; cd <gated> && git push` — the second span's
-# prefix contains `cd <gated>`, so this answers <gated>, not the leading-cd of
-# the whole string (which never left <approved>).
+# the prefix runs. Every command-position `cd <token> (&&|;)` event from
+# _hook_cd_walk updates the running dir; any other command is skipped.
+# Unresolvable hop ($VAR / missing dir / cd -) ends the walk at <cwd> (fail
+# toward cwd). One-level group syntax (ALI-35): `(` saves the running dir and
+# the matching `)` restores it — `( cd <approved> && git push ); git push`
+# leaves the second push in the outer cwd — while `{ … }` hops persist (a brace
+# group runs in the current shell). A `{` that directly follows `)` or a
+# `function` event opens a FUNCTION body (`f() { cd X; }` and `function f { cd
+# X; }`), which only defines: its hops are ignored through its matching `}`
+# (nesting counted), so a never-run `cd` cannot move a push. Nested subshells
+# use a cwd stack (`sub_saved[$depth]`), not one slot at depth 1. Still not a
+# shell simulator: no pushd, no pipeline cwd, no if/loops. ALI-34 F1:
+# `git -C <approved> push; cd <gated> && git push` — the second span's prefix
+# contains `cd <gated>`, so this answers <gated>, not the leading-cd of the
+# whole string (which never left <approved>).
 _hook_cwd_after_prefix() {
-  local rest="${1-}" cwd="${2-}" last="" d
-  while [ -n "$rest" ]; do
-    rest="${rest#"${rest%%[![:space:]]*}"}"
-    [ -n "$rest" ] || break
-    d=$(printf '%s' "$rest" | sed -nE "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
-    if [ -n "$d" ]; then
-      rest=$(printf '%s' "$rest" | sed -E "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
-      d=$(_hook_resolve_dir "$d" "${last:-$cwd}") || { last=""; break; }
-      last="$d"
-      continue
-    fi
-    # Always advance: a leading `&` or `|` is not `&&` or `;`, and
-    # `[^;&]*(&&|;)?` matches zero width there → infinite loop (attack-2).
-    rest=$(printf '%s' "$rest" | sed -E 's/^[^;&|]*([;&|]+)?//')
-  done
+  local prefix="${1-}" cwd="${2-}" last="" d ev tok sub_depth=0 fn=0 after_close=0
+  local -a sub_saved
+  while IFS=$'\t' read -r ev tok; do
+    case "$ev" in
+      cd)  after_close=0
+           [ "$fn" -gt 0 ] && continue
+           d=$(_hook_resolve_dir "$tok" "${last:-$cwd}") || { last=""; break; }
+           last="$d" ;;
+      '(') after_close=0; sub_depth=$((sub_depth + 1)); sub_saved[$sub_depth]="$last" ;;
+      ')') after_close=1
+           if [ "$sub_depth" -gt 0 ]; then
+             last="${sub_saved[$sub_depth]}"
+             sub_depth=$((sub_depth - 1))
+           fi ;;
+      '{') if [ "$fn" -gt 0 ]; then fn=$((fn + 1)); elif [ "$after_close" = 1 ]; then fn=1; fi
+           after_close=0 ;;
+      '}') [ "$fn" -gt 0 ] && fn=$((fn - 1)); after_close=0 ;;
+      function) after_close=1 ;;
+      *)   after_close=0 ;;
+    esac
+  done <<EOF
+$(_hook_cd_walk "$prefix")
+EOF
   printf '%s' "${last:-$cwd}"
 }
 # _hook_span_target_dir <span> <cmd> <cwd>: FIRST-MATCH helper. With a `-C` in
@@ -493,8 +599,9 @@ hook_target_dir() {
 }
 # hook_target_dirs <cmd> <cwd> [sub-ERE]: one target per matching span, command
 # order, for the publish gate. The text before the span is walked with
-# _hook_cwd_after_prefix (ALI-34 F1). A span with `-C` then composes those
-# `-C` tokens against THAT prefix cwd, not the outer cwd — so
+# _hook_cwd_after_prefix (ALI-34 F1; through a one-level group, ALI-35). A span
+# with `-C` then composes those `-C` tokens against THAT prefix cwd, not the
+# outer cwd — so
 # `cd <gated> && git -C . push` is the gated repo, not `.` relative to the
 # hook cwd. A span without `-C` is the prefix cwd itself. No matching span →
 # one line, the leading-cd endpoint. Duplicates kept.
@@ -550,11 +657,14 @@ _hook_dir_token_unexpandable() {
 # hook_target_unexpandable <cmd> <cwd> [sub-ERE]: prints the first target token
 # that is unexpandable (per _hook_dir_token_unexpandable) and returns 0; prints
 # nothing and returns 1 otherwise. Extraction is hook_target_dir's own
-# (_hook_git_spans, every span): command-position `cd` tokens in the text
-# before EVERY span (so `cd $VAR && git -C . push` still asks), then the `-C`
-# token list of a span that carries `-C` (capital -C only — `-c k=$v` is git
-# config, never a dir), else the leading `cd` chain hops. UNLIKE hook_target_dir the cd
-# loop scans EVERY hop and never stops at a missing literal, so a later `$VAR`
+# (_hook_git_spans, every span): every command-position `cd` hop _hook_cd_walk
+# reports in the text before EVERY span (so `cd $VAR && git -C . push` still
+# asks) — including hops inside a one-level `{ … }` / `( … )` group (ALI-35)
+# and inside a function body (a safe spurious ask) — then the `-C` token list
+# of a span that carries `-C` (capital -C only — `-c k=$v` is git config, never
+# a dir), else the leading `cd` chain hops (through group delimiters, up to the
+# first other command). UNLIKE hook_target_dir the cd scan sees EVERY hop and
+# never stops at a missing literal, so a later `$VAR`
 # hop after a missing/`cd -` hop is still caught. The publish gate uses this to
 # refuse to turn a target it cannot resolve into an allow. SCOPE (deliberate):
 # only a shell-expansion token ($/backtick) is reported. A bare `cd -`, a
@@ -566,7 +676,7 @@ _hook_dir_token_unexpandable() {
 # (core/gate.sh, ALI-28), so `bash -c "git -C $VAR push"` still asks — a relative
 # body target under a leading outer `cd` is the residual.
 hook_target_unexpandable() {
-  local cmd="${1-}" cwd="${2-}" sub="${3-}" view matches m d rest prefix rel consumed scan
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view matches m d rest prefix rel consumed ev tok
   view=$(_hook_view_semi "$cmd")
   matches=$(_hook_git_spans_in_view "$view" "$sub")
   rest="$view"; consumed=""
@@ -579,18 +689,12 @@ hook_target_unexpandable() {
     # Quoted `git` (a commit message, a -m arg) is not a real span — skip its
     # prefix-cd scan and its -C tokens (ALI-34 review), matching hook_target_dirs.
     _hook_ends_open_quote "$prefix" && continue
-    scan="$prefix"
-    while [ -n "$scan" ]; do
-      scan="${scan#"${scan%%[![:space:]]*}"}"
-      [ -n "$scan" ] || break
-      d=$(printf '%s' "$scan" | sed -nE "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
-      if [ -n "$d" ]; then
-        scan=$(printf '%s' "$scan" | sed -E "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
-        _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
-        continue
-      fi
-      scan=$(printf '%s' "$scan" | sed -E 's/^[^;&|]*([;&|]+)?//')
-    done
+    while IFS=$'\t' read -r ev tok; do
+      [ "$ev" = cd ] || continue
+      _hook_dir_token_unexpandable "$tok" && { printf '%s' "$tok"; return 0; }
+    done <<EOF
+$(_hook_cd_walk "$prefix")
+EOF
     if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
       while IFS= read -r d; do
         [ -n "$d" ] || continue
@@ -602,13 +706,17 @@ EOF
   done <<EOF
 $matches
 EOF
-  rest="$view"
-  while :; do
-    d=$(printf '%s' "$rest" | sed -nE "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
-    [ -n "$d" ] || break
-    rest=$(printf '%s' "$rest" | sed -E "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
-    _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
-  done
+  # No git-push span (`cd $VAR && gh pr create`): the LEADING hops, through
+  # group delimiters, up to the first other command.
+  while IFS=$'\t' read -r ev tok; do
+    case "$ev" in
+      cd) _hook_dir_token_unexpandable "$tok" && { printf '%s' "$tok"; return 0; } ;;
+      '('|')'|'{'|'}') ;;
+      *) break ;;
+    esac
+  done <<EOF
+$(_hook_cd_walk "$view")
+EOF
   return 1
 }
 # True only inside a WORK TREE: inside a .git directory `rev-parse` prints

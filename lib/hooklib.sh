@@ -367,11 +367,10 @@ _hook_resolve_dir() {
 #                   subshell open/close, brace-group open/close. A delimiter
 #                   inside an unclosed quote is text, not syntax — no event
 #                   (an `echo ")"` inside a subshell cannot close it). A `)`
-#                   after $__CMDSUB__ with a non-separator word in between is a
-#                   masker underspan leftover (`$(case x in y) …esac)`), not
-#                   a closer — consume it, emit nothing — UNLESS the tail after
-#                   $__CMDSUB__ contains unmatched `(`, in which case this `)`
-#                   closes that subshell (`$(true) && ( cd X )`, attack-2).
+#                   after $__CMDSUB__ is a masker underspan leftover only when
+#                   the tail looks like a `case` fragment (`;;` or `esac`)
+#                   with no unmatched `(` — `$(case x in y) …esac)` — not a
+#                   closer. A well-masked `$(true) foo )` is a real closer.
 #   function        bash `function name` (the `{` that follows opens a body)
 #   other           any other command segment, skipped through its separator
 # The skip stops at `)` so a subshell's close surfaces as its own event.
@@ -382,7 +381,7 @@ _hook_cmdsub_leaky_paren() {   # consumed text before a candidate `)` — rc 0 =
   local pre="${1-}" tail opens closes
   case "$pre" in *'$__CMDSUB__'*) ;; *) return 1 ;; esac
   tail="${pre##*\$__CMDSUB__}"
-  printf '%s' "$tail" | grep -q '[^[:space:];&|()]' || return 1
+  case "$tail" in *';;'*|*esac*) ;; *) return 1 ;; esac
   opens=$(printf '%s' "$tail" | tr -cd '(' | wc -c | tr -d ' ')
   closes=$(printf '%s' "$tail" | tr -cd ')' | wc -c | tr -d ' ')
   [ "$opens" -gt "$closes" ] && return 1
@@ -422,6 +421,14 @@ _hook_cd_walk() {
       function[[:space:]]*)
         if printf '%s' "$rest" | grep -Eq '^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*'; then
           rest=$(printf '%s' "$rest" | sed -E 's/^function[[:space:]]+[A-Za-z_][A-Za-z0-9_]*//')
+          printf 'function\n'
+          continue
+        fi ;;
+      [A-Za-z_]*)
+        # POSIX `name()` — consume the empty `()` with the name so the `)` is
+        # not a group closer (`( cd X; f() { echo; }; git push )`).
+        if printf '%s' "$rest" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*\(\)'; then
+          rest=$(printf '%s' "$rest" | sed -E 's/^[A-Za-z_][A-Za-z0-9_]*\(\)//')
           printf 'function\n'
           continue
         fi ;;
@@ -604,13 +611,17 @@ hook_target_dir() {
 # outer cwd — so
 # `cd <gated> && git -C . push` is the gated repo, not `.` relative to the
 # hook cwd. A span without `-C` is the prefix cwd itself. No matching span →
-# one line, the leading-cd endpoint. Duplicates kept.
+# one line, the cwd before `gh pr create` when that is the publish
+# (`( cd X && true ); gh pr create` restores at `)`; `( cd X && gh pr create )`
+# keeps X — ALI-35 review), else the leading-cd endpoint. Duplicates kept.
 hook_target_dirs() {
   local cmd="${1-}" cwd="${2-}" sub="${3-}" view spans m prefix rel rest consumed prefix_cwd emitted
   view=$(_hook_view_semi "$cmd")
   spans=$(_hook_git_spans_in_view "$view" "$sub")
   if [ -z "$spans" ]; then
-    hook_leading_cd_dir "$cmd" "$cwd"; printf '\n'; return 0
+    prefix="$view"
+    case "$view" in *gh*) prefix=$(printf '%s' "$view" | sed -E 's/gh[[:space:]]+pr[[:space:]]+create.*//') ;; esac
+    _hook_cwd_after_prefix "$prefix" "$cwd"; printf '\n'; return 0
   fi
   rest="$view"; consumed=""; emitted=""
   while IFS= read -r m; do
@@ -634,7 +645,11 @@ hook_target_dirs() {
 $spans
 EOF
   # Every span was quoted text (no real push) → behave like the no-span case.
-  [ -n "$emitted" ] || { hook_leading_cd_dir "$cmd" "$cwd"; printf '\n'; }
+  [ -n "$emitted" ] || {
+    prefix="$view"
+    case "$view" in *gh*) prefix=$(printf '%s' "$view" | sed -E 's/gh[[:space:]]+pr[[:space:]]+create.*//') ;; esac
+    _hook_cwd_after_prefix "$prefix" "$cwd"; printf '\n'
+  }
   return 0
 }
 # _hook_dir_token_unexpandable <token>: true (rc 0) iff the quote-stripped token

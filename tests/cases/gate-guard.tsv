@@ -192,3 +192,6 @@ deny	$WT	{ cd $REPO && gh pr create --fill; }	ALI-35: gh pr create (no git-push 
 ask	$WT	( cd "$WORKTREE" && gh pr create --fill )	ALI-35: gh pr create via an unexpandable group cd → ask
 allow	$REPO	{ cd $WT && gh pr create --fill; }	ALI-35 TP-003: gh via brace-group cd into approved from gated → allow (leading-chain path)
 allow	$REPO	( cd $WT && gh pr create --fill )	ALI-35 TP-003: gh via subshell cd into approved from gated → allow
+deny	$REPO	( cd $WT && echo $(true) foo ); git push	ALI-35 review: well-masked $(…) then a WORD then a REAL closer must still restore → deny
+deny	$WT	( cd $REPO; f() { echo; }; git push )	ALI-35 review: POSIX f() inside a subshell must not pop the cwd stack → deny
+deny	$REPO	( cd $WT && true ); gh pr create --fill	ALI-35 review: leading-cd must unwind an open subshell when it hits other → deny

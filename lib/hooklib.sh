@@ -374,22 +374,64 @@ hook_leading_cd_dir() {
   done
   printf '%s' "${last:-$cwd}"
 }
-# hook_target_dir <cmd> <cwd> [sub-ERE]: the directory a git/gh command targets.
-# Works on hook_code_view (comments and heredoc bodies gone, quotes kept), so
-# text in a comment or heredoc can never redirect the answer. With <sub-ERE>,
-# `-C` is read only from THAT git subcommand's own options (`git push; git -C /x
-# status` does not move the push); repeated `-C` compose. Otherwise a leading
-# chain of `cd <dir>` hops (hook_leading_cd_dir) is followed. A target that
-# cannot be resolved — `$VAR`, `$(…)`, `cd -`, a missing dir — ends the chain and
-# the answer is cwd: absence of evidence is never a guess (fail toward cwd).
-hook_target_dir() {
-  local cmd="${1-}" cwd="${2-}" sub="${3-}" view m d base
-  view=$(hook_code_view "$cmd" | tr '\n' ';')
+# _hook_git_spans <cmd> [sub-ERE]: every `git [opts] <sub>` span (or, with no
+# sub, every `git [opts]` prefix) in hook_code_view(cmd), one per line in
+# command order — the ONE extraction shared by hook_target_dir (first span),
+# hook_target_dirs (every span) and hook_target_unexpandable (every span), so
+# the three can never disagree about what a span is. Works on the view
+# (comments and heredoc bodies gone, quotes kept), so text in a comment or
+# heredoc can never produce a span. A quoted string CAN, when it embeds a
+# separator followed by `git … <sub>` (`"x; git -C /d push"`): the one-level
+# model accepts that on the fail-safe side (a spurious ask/deny, never an allow).
+_hook_view_semi() {
+  hook_code_view "${1-}" | tr '\n' ';'
+}
+_hook_git_spans_in_view() {
+  local view="${1-}" sub="${2-}"
   if [ -n "$sub" ]; then
-    m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null | head -1)
+    printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null
   else
-    m=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}" 2>/dev/null | head -1)
+    printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}" 2>/dev/null
   fi
+  return 0
+}
+_hook_git_spans() {
+  _hook_git_spans_in_view "$(_hook_view_semi "$1")" "${2-}"
+}
+# _hook_cwd_after_prefix <prefix> <cwd>: cwd a later no-`-C` span inherits after
+# the prefix runs. Command-position `cd <token> (&&|;)` (same CD_DIR_TOKEN_RE
+# as hook_leading_cd_dir) updates the running dir; any other command is skipped.
+# Unresolvable hop ($VAR / missing dir / cd -) ends that hop at <cwd> (fail
+# toward cwd). Not a shell simulator: no subshells, no pushd, no pipeline cwd.
+# ALI-34 F1: `git -C <approved> push; cd <gated> && git push` — the second span's
+# prefix contains `cd <gated>`, so this answers <gated>, not the leading-cd of
+# the whole string (which never left <approved>).
+_hook_cwd_after_prefix() {
+  local rest="${1-}" cwd="${2-}" last="" d
+  while [ -n "$rest" ]; do
+    rest="${rest#"${rest%%[![:space:]]*}"}"
+    [ -n "$rest" ] || break
+    d=$(printf '%s' "$rest" | sed -nE "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
+    if [ -n "$d" ]; then
+      rest=$(printf '%s' "$rest" | sed -E "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
+      d=$(_hook_resolve_dir "$d" "${last:-$cwd}") || { last=""; break; }
+      last="$d"
+      continue
+    fi
+    # Always advance: a leading `&` or `|` is not `&&` or `;`, and
+    # `[^;&]*(&&|;)?` matches zero width there → infinite loop (attack-2).
+    rest=$(printf '%s' "$rest" | sed -E 's/^[^;&|]*([;&|]+)?//')
+  done
+  printf '%s' "${last:-$cwd}"
+}
+# _hook_span_target_dir <span> <cmd> <cwd>: FIRST-MATCH helper. With a `-C` in
+# the span its tokens compose left to right against <cwd>; a token that cannot
+# be resolved ends the chain at <cwd>. Without `-C` the answer is the leading
+# `cd` chain of the WHOLE command (hook_leading_cd_dir) — do NOT prefix-walk
+# here: identity/scratch/attribution/worktree/secrets-shell/identity-env depend
+# on this first-match contract.
+_hook_span_target_dir() {
+  local m="${1-}" cmd="${2-}" cwd="${3-}" d base
   if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
     base="$cwd"
     while IFS= read -r d; do
@@ -402,6 +444,50 @@ EOF
     printf '%s' "$base"; return 0
   fi
   hook_leading_cd_dir "$cmd" "$cwd"
+}
+# hook_target_dir <cmd> <cwd> [sub-ERE]: the FIRST matching span's target
+# (_hook_span_target_dir). Works on hook_code_view (comments and heredoc bodies
+# gone, quotes kept), so text in a comment or heredoc can never redirect the
+# answer. With <sub-ERE>, `-C` is read only from THAT git subcommand's own
+# options (`git push; git -C /x status` does not move the push); repeated `-C`
+# compose. Otherwise a leading chain of `cd <dir>` hops (hook_leading_cd_dir) is
+# followed. A target that cannot be resolved — `$VAR`, `$(…)`, `cd -`, a missing
+# dir — ends the chain and the answer is cwd: absence of evidence is never a
+# guess (fail toward cwd). FIRST-MATCH IS THE CONTRACT for the single-target
+# cores. The publish gate uses hook_target_dirs.
+hook_target_dir() {
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" m
+  m=$(_hook_git_spans "$cmd" "$sub" | head -1)
+  _hook_span_target_dir "$m" "$cmd" "$cwd"
+}
+# hook_target_dirs <cmd> <cwd> [sub-ERE]: one target per matching span, command
+# order, for the publish gate. Span with `-C` → _hook_span_target_dir.
+# Span without `-C` → _hook_cwd_after_prefix of the text before that span in the
+# shared view (ALI-34 F1), NOT hook_leading_cd_dir of the whole command.
+# No matching span → one line, the leading-cd endpoint. Duplicates kept.
+hook_target_dirs() {
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view spans m prefix rel rest consumed
+  view=$(_hook_view_semi "$cmd")
+  spans=$(_hook_git_spans_in_view "$view" "$sub")
+  if [ -z "$spans" ]; then
+    hook_leading_cd_dir "$cmd" "$cwd"; printf '\n'; return 0
+  fi
+  rest="$view"; consumed=""
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    rel="${rest%%"$m"*}"
+    prefix="${consumed}${rel}"
+    if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
+      _hook_span_target_dir "$m" "$cmd" "$cwd"; printf '\n'
+    else
+      _hook_cwd_after_prefix "$prefix" "$cwd"; printf '\n'
+    fi
+    consumed="${prefix}${m}"
+    rest="${rest#"$rel$m"}"
+  done <<EOF
+$spans
+EOF
+  return 0
 }
 # _hook_dir_token_unexpandable <token>: true (rc 0) iff the quote-stripped token
 # cannot be resolved to a literal path here because it embeds a shell expansion
@@ -422,10 +508,11 @@ _hook_dir_token_unexpandable() {
 }
 # hook_target_unexpandable <cmd> <cwd> [sub-ERE]: prints the first target token
 # that is unexpandable (per _hook_dir_token_unexpandable) and returns 0; prints
-# nothing and returns 1 otherwise. Extraction mirrors hook_target_dir exactly
-# (same hook_code_view + GIT_OPTS_RE): the `-C` token list of the matched git
+# nothing and returns 1 otherwise. Extraction is hook_target_dir's own
+# (_hook_git_spans, every span): the `-C` token list of the matched git
 # subcommand when it carries `-C` (capital -C only — `-c k=$v` is git config,
-# never a dir), else the leading `cd` chain hops. UNLIKE hook_target_dir the cd
+# never a dir), else the leading `cd` chain hops. A no-C span also scans
+# command-position cd tokens in the text before that span (ALI-34 F1). UNLIKE hook_target_dir the cd
 # loop scans EVERY hop and never stops at a missing literal, so a later `$VAR`
 # hop after a missing/`cd -` hop is still caught. The publish gate uses this to
 # refuse to turn a target it cannot resolve into an allow. SCOPE (deliberate):
@@ -438,15 +525,14 @@ _hook_dir_token_unexpandable() {
 # (core/gate.sh, ALI-28), so `bash -c "git -C $VAR push"` still asks — a relative
 # body target under a leading outer `cd` is the residual.
 hook_target_unexpandable() {
-  local cmd="${1-}" cwd="${2-}" sub="${3-}" view matches m d rest
-  view=$(hook_code_view "$cmd" | tr '\n' ';')
-  if [ -n "$sub" ]; then
-    matches=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}${sub}([[:space:];&|)>]|$)" 2>/dev/null)
-  else
-    matches=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])git[[:space:]]+${GIT_OPTS_RE}" 2>/dev/null)
-  fi
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view matches m d rest prefix rel consumed scan
+  view=$(_hook_view_semi "$cmd")
+  matches=$(_hook_git_spans_in_view "$view" "$sub")
+  rest="$view"; consumed=""
   while IFS= read -r m; do
     [ -n "$m" ] || continue
+    rel="${rest%%"$m"*}"
+    prefix="${consumed}${rel}"
     if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
       while IFS= read -r d; do
         [ -n "$d" ] || continue
@@ -454,7 +540,22 @@ hook_target_unexpandable() {
       done <<EOF
 $(printf '%s' "$m" | grep -oE -- "-C[[:space:]]*${GIT_DIR_TOKEN_RE}" | sed -E 's/^-C[[:space:]]*//')
 EOF
+    else
+      scan="$prefix"
+      while [ -n "$scan" ]; do
+        scan="${scan#"${scan%%[![:space:]]*}"}"
+        [ -n "$scan" ] || break
+        d=$(printf '%s' "$scan" | sed -nE "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
+        if [ -n "$d" ]; then
+          scan=$(printf '%s' "$scan" | sed -E "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
+          _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
+          continue
+        fi
+        scan=$(printf '%s' "$scan" | sed -E 's/^[^;&|]*([;&|]+)?//')
+      done
     fi
+    consumed="${prefix}${m}"
+    rest="${rest#"$rel$m"}"
   done <<EOF
 $matches
 EOF

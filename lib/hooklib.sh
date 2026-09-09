@@ -467,12 +467,14 @@ hook_target_dir() {
   _hook_span_target_dir "$m" "$cmd" "$cwd"
 }
 # hook_target_dirs <cmd> <cwd> [sub-ERE]: one target per matching span, command
-# order, for the publish gate. Span with `-C` → _hook_span_target_dir.
-# Span without `-C` → _hook_cwd_after_prefix of the text before that span in the
-# shared view (ALI-34 F1), NOT hook_leading_cd_dir of the whole command.
-# No matching span → one line, the leading-cd endpoint. Duplicates kept.
+# order, for the publish gate. The text before the span is walked with
+# _hook_cwd_after_prefix (ALI-34 F1). A span with `-C` then composes those
+# `-C` tokens against THAT prefix cwd, not the outer cwd — so
+# `cd <gated> && git -C . push` is the gated repo, not `.` relative to the
+# hook cwd. A span without `-C` is the prefix cwd itself. No matching span →
+# one line, the leading-cd endpoint. Duplicates kept.
 hook_target_dirs() {
-  local cmd="${1-}" cwd="${2-}" sub="${3-}" view spans m prefix rel rest consumed
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view spans m prefix rel rest consumed prefix_cwd
   view=$(_hook_view_semi "$cmd")
   spans=$(_hook_git_spans_in_view "$view" "$sub")
   if [ -z "$spans" ]; then
@@ -483,10 +485,11 @@ hook_target_dirs() {
     [ -n "$m" ] || continue
     rel="${rest%%"$m"*}"
     prefix="${consumed}${rel}"
+    prefix_cwd=$(_hook_cwd_after_prefix "$prefix" "$cwd")
     if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
-      _hook_span_target_dir "$m" "$cmd" "$cwd"; printf '\n'
+      _hook_span_target_dir "$m" "$cmd" "$prefix_cwd"; printf '\n'
     else
-      _hook_cwd_after_prefix "$prefix" "$cwd"; printf '\n'
+      printf '%s\n' "$prefix_cwd"
     fi
     consumed="${prefix}${m}"
     rest="${rest#"$rel$m"}"
@@ -515,10 +518,10 @@ _hook_dir_token_unexpandable() {
 # hook_target_unexpandable <cmd> <cwd> [sub-ERE]: prints the first target token
 # that is unexpandable (per _hook_dir_token_unexpandable) and returns 0; prints
 # nothing and returns 1 otherwise. Extraction is hook_target_dir's own
-# (_hook_git_spans, every span): the `-C` token list of the matched git
-# subcommand when it carries `-C` (capital -C only — `-c k=$v` is git config,
-# never a dir), else the leading `cd` chain hops. A no-C span also scans
-# command-position cd tokens in the text before that span (ALI-34 F1). UNLIKE hook_target_dir the cd
+# (_hook_git_spans, every span): command-position `cd` tokens in the text
+# before EVERY span (so `cd $VAR && git -C . push` still asks), then the `-C`
+# token list of a span that carries `-C` (capital -C only — `-c k=$v` is git
+# config, never a dir), else the leading `cd` chain hops. UNLIKE hook_target_dir the cd
 # loop scans EVERY hop and never stops at a missing literal, so a later `$VAR`
 # hop after a missing/`cd -` hop is still caught. The publish gate uses this to
 # refuse to turn a target it cannot resolve into an allow. SCOPE (deliberate):
@@ -539,6 +542,18 @@ hook_target_unexpandable() {
     [ -n "$m" ] || continue
     rel="${rest%%"$m"*}"
     prefix="${consumed}${rel}"
+    scan="$prefix"
+    while [ -n "$scan" ]; do
+      scan="${scan#"${scan%%[![:space:]]*}"}"
+      [ -n "$scan" ] || break
+      d=$(printf '%s' "$scan" | sed -nE "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
+      if [ -n "$d" ]; then
+        scan=$(printf '%s' "$scan" | sed -E "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
+        _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
+        continue
+      fi
+      scan=$(printf '%s' "$scan" | sed -E 's/^[^;&|]*([;&|]+)?//')
+    done
     if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
       while IFS= read -r d; do
         [ -n "$d" ] || continue
@@ -546,19 +561,6 @@ hook_target_unexpandable() {
       done <<EOF
 $(printf '%s' "$m" | grep -oE -- "-C[[:space:]]*${GIT_DIR_TOKEN_RE}" | sed -E 's/^-C[[:space:]]*//')
 EOF
-    else
-      scan="$prefix"
-      while [ -n "$scan" ]; do
-        scan="${scan#"${scan%%[![:space:]]*}"}"
-        [ -n "$scan" ] || break
-        d=$(printf '%s' "$scan" | sed -nE "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;).*/\1/p")
-        if [ -n "$d" ]; then
-          scan=$(printf '%s' "$scan" | sed -E "s/^cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
-          _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
-          continue
-        fi
-        scan=$(printf '%s' "$scan" | sed -E 's/^[^;&|]*([;&|]+)?//')
-      done
     fi
     consumed="${prefix}${m}"
     rest="${rest#"$rel$m"}"

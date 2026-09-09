@@ -150,3 +150,6 @@ deny	$WT	git -C $WT push\ngit -C $REPO push	ALI-34: newline between the two push
 deny	$WT	git -C $WT push;git -C $REPO push	ALI-34: ";" with no space between the two pushes → deny
 ask	$WT	git push\ngit -C "$WORKTREE" push	ALI-27/34: unexpandable -C on a push after a NEWLINE → ask (was allow: the span was invisible to hook_target_unexpandable)
 deny	$WT	git -C $WT push&&git -C $REPO push	ALI-34 (review F2): "&&" with no spaces between the two pushes → deny (glued-separator guard)
+deny	$WT	git -C $WT push; cd $REPO && git -C . push	ALI-34 review: later relative -C after intervening cd into gated → deny ( -C must compose against the prefix cwd, not the outer cwd)
+ask	$WT	git -C $WT push; cd "$WORKTREE" && git -C . push	ALI-34 review: relative -C after unexpandable intervening cd → ask (prefix cd still inspected when the span has -C)
+deny	$WT	bash -c "git -C $WT push; cd $REPO && git -C . push"	ALI-34 review: relative -C after intervening cd, inside ONE nested body → deny

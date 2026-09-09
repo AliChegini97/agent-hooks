@@ -380,9 +380,11 @@ hook_leading_cd_dir() {
 # hook_target_dirs (every span) and hook_target_unexpandable (every span), so
 # the three can never disagree about what a span is. Works on the view
 # (comments and heredoc bodies gone, quotes kept), so text in a comment or
-# heredoc can never produce a span. A quoted string CAN, when it embeds a
-# separator followed by `git … <sub>` (`"x; git -C /d push"`): the one-level
-# model accepts that on the fail-safe side (a spurious ask/deny, never an allow).
+# heredoc can never produce a span. A quoted string CAN still match here when it
+# embeds a separator followed by `git … <sub>` (`"x; git -C /d push"`), but the
+# all-span consumers (hook_target_dirs, hook_target_unexpandable) drop any span
+# whose `git` sits inside an unclosed quote (_hook_ends_open_quote, ALI-34
+# review), so a `git push` mentioned in a commit message no longer asks/denies.
 _hook_view_semi() {
   # A separator glued to the next `git` (`push;git`; a newline is `;` after tr)
   # would be CONSUMED as the previous span's terminator and hide that next span
@@ -451,6 +453,29 @@ EOF
   fi
   hook_leading_cd_dir "$cmd" "$cwd"
 }
+# _hook_ends_open_quote <text>: rc 0 iff <text> ends INSIDE an unclosed single-
+# or double-quoted string — so a `git … push` that immediately follows is quoted
+# TEXT (a commit message, a -m/-F arg), NOT a command. Mirrors shell/hook_code_view
+# quoting: inside "…" a backslash escapes the next char, inside '…' nothing does.
+# Single line (the view is newline-joined to ';'). The all-span helpers use it to
+# drop a span whose `git` keyword is quoted, exactly as hook_code_only and publish
+# detection ignore a quoted `git push`; a real push keeps an UNQUOTED `git`, so its
+# quoted `-C` dir value is still read (no fail-open on `git -C "…" push`).
+_hook_ends_open_quote() {
+  printf '%s' "${1-}" | awk '
+    { line = $0; n = length(line); i = 1; q = ""
+      while (i <= n) {
+        c = substr(line, i, 1)
+        if (q == "s") { if (c == "'\''") q = ""; i++; continue }
+        if (q == "d") { if (c == "\\") { i += 2; continue } if (c == "\"") q = ""; i++; continue }
+        if (c == "\\") { i += 2; continue }
+        if (c == "'\''") { q = "s"; i++; continue }
+        if (c == "\"") { q = "d"; i++; continue }
+        i++
+      }
+    }
+    END { exit (q == "" ? 1 : 0) }'
+}
 # hook_target_dir <cmd> <cwd> [sub-ERE]: the FIRST matching span's target
 # (_hook_span_target_dir). Works on hook_code_view (comments and heredoc bodies
 # gone, quotes kept), so text in a comment or heredoc can never redirect the
@@ -474,28 +499,35 @@ hook_target_dir() {
 # hook cwd. A span without `-C` is the prefix cwd itself. No matching span →
 # one line, the leading-cd endpoint. Duplicates kept.
 hook_target_dirs() {
-  local cmd="${1-}" cwd="${2-}" sub="${3-}" view spans m prefix rel rest consumed prefix_cwd
+  local cmd="${1-}" cwd="${2-}" sub="${3-}" view spans m prefix rel rest consumed prefix_cwd emitted
   view=$(_hook_view_semi "$cmd")
   spans=$(_hook_git_spans_in_view "$view" "$sub")
   if [ -z "$spans" ]; then
     hook_leading_cd_dir "$cmd" "$cwd"; printf '\n'; return 0
   fi
-  rest="$view"; consumed=""
+  rest="$view"; consumed=""; emitted=""
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     rel="${rest%%"$m"*}"
     prefix="${consumed}${rel}"
+    consumed="${prefix}${m}"
+    rest="${rest#"$rel$m"}"
+    # A span whose `git` sits inside an unclosed quote is quoted TEXT (a commit
+    # message, a -m arg), not a command — skip it (ALI-34 review). Real pushes
+    # keep an unquoted `git`, so a quoted `-C` dir is still read below.
+    _hook_ends_open_quote "$prefix" && continue
     prefix_cwd=$(_hook_cwd_after_prefix "$prefix" "$cwd")
     if printf '%s' "$m" | grep -Eq -- '-C[[:space:]]*[^[:space:]]'; then
       _hook_span_target_dir "$m" "$cmd" "$prefix_cwd"; printf '\n'
     else
       printf '%s\n' "$prefix_cwd"
     fi
-    consumed="${prefix}${m}"
-    rest="${rest#"$rel$m"}"
+    emitted=1
   done <<EOF
 $spans
 EOF
+  # Every span was quoted text (no real push) → behave like the no-span case.
+  [ -n "$emitted" ] || { hook_leading_cd_dir "$cmd" "$cwd"; printf '\n'; }
   return 0
 }
 # _hook_dir_token_unexpandable <token>: true (rc 0) iff the quote-stripped token
@@ -542,6 +574,11 @@ hook_target_unexpandable() {
     [ -n "$m" ] || continue
     rel="${rest%%"$m"*}"
     prefix="${consumed}${rel}"
+    consumed="${prefix}${m}"
+    rest="${rest#"$rel$m"}"
+    # Quoted `git` (a commit message, a -m arg) is not a real span — skip its
+    # prefix-cd scan and its -C tokens (ALI-34 review), matching hook_target_dirs.
+    _hook_ends_open_quote "$prefix" && continue
     scan="$prefix"
     while [ -n "$scan" ]; do
       scan="${scan#"${scan%%[![:space:]]*}"}"
@@ -562,8 +599,6 @@ hook_target_unexpandable() {
 $(printf '%s' "$m" | grep -oE -- "-C[[:space:]]*${GIT_DIR_TOKEN_RE}" | sed -E 's/^-C[[:space:]]*//')
 EOF
     fi
-    consumed="${prefix}${m}"
-    rest="${rest#"$rel$m"}"
   done <<EOF
 $matches
 EOF

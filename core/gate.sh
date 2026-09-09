@@ -16,23 +16,23 @@
 # fail-toward-cwd behavior; only a publish turns "unknown target" into `ask`.
 #
 # The target repos are resolved with hook_target_dirs — one per `git … push`
-# span in the string, EVERY span, not only the first: per span `git -C <dir>`
-# wins, else command-position `cd` hops in the text before that span
-# (`_hook_cwd_after_prefix`), else the agent's cwd (stdin cwd, which follows
-# worktrees — CLAUDE_PROJECT_DIR does not). So `git -C <approved> push; git -C
-# <gated> push` denies from an approved cwd (ALI-34), and `git -C <approved>
-# push; cd <gated> && git push` denies too (a later bare push after an
-# intervening cd — hook_leading_cd_dir of the whole string would still be the
-# approved cwd). This is not a full shell: no subshells, no pushd, no
-# pipeline cwd. A publish inside a one-level nested LOCAL-shell body
-# (bash/sh/zsh -c, eval) is resolved from THAT body (again every span in it),
-# against the outer leading-cd endpoint as the body's base cwd: the gate
-# evaluates the outer command AND every publishing body and takes the most
-# restrictive of deny>ask>allow, so `bash -c "git -C <gated> push"` from a
-# non-gated cwd is caught (ALI-28). Publish commands are matched as COMMANDS
-# (quoted strings and heredoc bodies ignored), so a commit message that
-# mentions "git push" is not a push. `git push --dry-run` still denies: a
-# dry run reveals the intent to publish.
+# span in the string, EVERY span, not only the first. Per span, command-position
+# `cd` hops in the text before that span (`_hook_cwd_after_prefix`) set the
+# prefix cwd; `git -C <dir>` then composes against THAT cwd (so
+# `cd <gated> && git -C . push` is the gated repo, not `.` relative to the hook
+# cwd), else the span is the prefix cwd itself, else the agent's cwd (stdin
+# cwd, which follows worktrees — CLAUDE_PROJECT_DIR does not). So `git -C
+# <approved> push; git -C <gated> push` denies from an approved cwd (ALI-34),
+# and `git -C <approved> push; cd <gated> && git push` denies too. This is not
+# a full shell: no subshells, no pushd, no pipeline cwd. A publish inside a
+# one-level nested LOCAL-shell body (bash/sh/zsh -c, eval) is resolved from
+# THAT body (again every span in it), against the outer leading-cd endpoint as
+# the body's base cwd: the gate evaluates the outer command AND every publishing
+# body and takes the most restrictive of deny>ask>allow, so `bash -c "git -C
+# <gated> push"` from a non-gated cwd is caught (ALI-28). Publish commands are
+# matched as COMMANDS (quoted strings and heredoc bodies ignored), so a commit
+# message that mentions "git push" is not a push. `git push --dry-run` still
+# denies: a dry run reveals the intent to publish.
 # Input: HOOK_COMMAND, HOOK_CWD. Output: core protocol (docs/CONTRACT.md).
 set -u
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/hooklib.sh"

@@ -58,12 +58,13 @@ from a guard that needs them), repo resolution (`hook_target_dir cmd cwd [sub]` 
 subcommand so `-C` is read from that command only; **first matching span only**, the
 contract every single-target core relies on; `hook_target_dirs cmd cwd [sub]` — the
 plural for the publish gate: one target per matching span, one per line in command
-order, at least one line; a span with `-C` is that `-C`, a span without `-C` is the
-cwd after command-position `cd` hops in the text before that span (not only a
+order, at least one line; a span with `-C` composes that `-C` against the cwd
+after command-position `cd` hops in the text before that span (`cd <gated> &&
+git -C .` is the gated repo); a span without `-C` is that prefix cwd (not only a
 leading chain), so a later bare push after an intervening `cd` is judged
 (ALI-34); `hook_target_unexpandable
 cmd cwd [sub]` — the first `-C`/`cd` target token that embeds a shell expansion
-($VAR, ${VAR}, $(…), backtick), including a `cd` in a no-C span's prefix, for a publish guard that must not let an unresolvable
+($VAR, ${VAR}, $(…), backtick), including a `cd` in every span's prefix, for a publish guard that must not let an unresolvable
 target fall back to cwd; `hook_in_git_repo`,
 `hook_work_tree_of`, `hook_common_dir`, `hook_ensure_scratch_excludes`), path
 matching with boundaries (`hook_text_mentions_path`, `hook_path_under`,

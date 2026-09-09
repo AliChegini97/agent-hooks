@@ -124,3 +124,35 @@ deny	$REPO	ssh host "git -C $WT push"	ALI-28: ssh push from gated cwd → deny v
 deny	$REPO	git -C $WT push; bash -c "git push"	ALI-28: top-level -C push + bare body push runs in gated cwd → deny (body_cwd is the cd endpoint, not the -C target)
 deny	$REPO	ssh host "git push"; bash -c "git -C $WT push"	ALI-28: ssh publish from gated cwd is judged even when a local body coexists → deny
 allow	$WT	ssh host "git push"; bash -c "git -C $WT push"	ALI-28: same shape from approved cwd → allow (ssh cwd-context and body both approved)
+
+# --- ALI-34 (2026-09-08): EVERY git-push span in a publish site is target-checked, not only the first (head -1) ---
+# A compound command whose FIRST push targets an approved repo and a LATER push targets the gated one was judged by the
+# first alone → allow from an approved cwd. Now every span is resolved (hook_target_dirs) and folded deny>ask>allow.
+deny	$WT	git -C $WT push; git -C $REPO push	ALI-34 AC1: later -C push into the gated repo → deny (was allow: only the first push was resolved)
+deny	$WT	bash -c "git -C $WT push; git -C $REPO push"	ALI-34 AC2: same pair inside ONE nested body → deny (was allow: body resolved by its first push)
+deny	$WT	git -C $WT push && git -C $REPO push	ALI-34: && between the two pushes → deny
+deny	$REPO	cd $WT && git push; git -C $REPO push	ALI-34: first span (no -C) follows the leading cd to approved, later -C span is gated → deny (was allow even from the gated cwd)
+allow	$REPO	git -C $WT push; git -C $WT push	ALI-34: both spans target the approved worktree from a gated cwd → allow (targets decide; cwd is never injected)
+allow	$REPO	bash -c "git -C $WT push; git -C $WT push"	ALI-34: same, inside one body → allow
+deny	$WT	git -C "$WORKTREE" push; git -C $REPO push	ALI-34: unexpandable first span (ask) + gated later span (deny) → deny wins (was ask: head -1 never saw the gated span)
+ask	$WT	git -C $WT push; git -C "$WORKTREE" push	ALI-34: approved first span + unexpandable later span → ask (fold-order guard: no span denies, one asks)
+deny	$WT	git -C $WT push; git -C $REPO push; git -C $WT push	ALI-34 (review F1): THREE spans, the gated one in the MIDDLE → deny (neither first nor last)
+deny	$WT	bash -c "git -C $WT push; git -C $REPO push; git -C $WT push"	ALI-34 (review F1): middle gated span inside ONE nested body → deny
+ask	$WT	git -C $WT push; git -C "$WORKTREE" push; git -C $WT push	ALI-34 (review F1): unexpandable span in the MIDDLE, none gated → ask
+deny	$WT	git -C $WT push; cd $REPO && git push	ALI-34 F1: later BARE push after intervening cd into gated → deny (leading-cd of the whole string is still $WT)
+deny	$WT	bash -c "git -C $WT push; cd $REPO && git push"	ALI-34 F1: same intervening cd inside ONE nested body → deny
+ask	$WT	git -C $WT push; cd "$WORKTREE" && git push	ALI-34 F1: later bare push after unexpandable intervening cd → ask (not silent allow)
+deny	$WT	git push; cd $REPO && git push	ALI-34: identical bare-push spans; later intervening cd into gated → deny (prefix must advance past the first git push)
+ask	$WT	git push; cd "$WORKTREE" && git push	ALI-34: identical bare-push spans; unexpandable intervening cd → ask
+# A separator glued to the next git (push;git — a newline becomes ";" in the view) was CONSUMED as the previous span's terminator
+# and hid the next span from every all-span helper (hook_target_dirs AND hook_target_unexpandable). Rows use a literal \n (expand() printf %b).
+deny	$WT	git -C $WT push\ngit -C $REPO push	ALI-34: newline between the two pushes → deny (span after a newline was invisible)
+deny	$WT	git -C $WT push;git -C $REPO push	ALI-34: ";" with no space between the two pushes → deny
+ask	$WT	git push\ngit -C "$WORKTREE" push	ALI-27/34: unexpandable -C on a push after a NEWLINE → ask (was allow: the span was invisible to hook_target_unexpandable)
+deny	$WT	git -C $WT push&&git -C $REPO push	ALI-34 (review F2): "&&" with no spaces between the two pushes → deny (glued-separator guard)
+deny	$WT	git -C $WT push; cd $REPO && git -C . push	ALI-34 review: later relative -C after intervening cd into gated → deny ( -C must compose against the prefix cwd, not the outer cwd)
+ask	$WT	git -C $WT push; cd "$WORKTREE" && git -C . push	ALI-34 review: relative -C after unexpandable intervening cd → ask (prefix cd still inspected when the span has -C)
+deny	$WT	bash -c "git -C $WT push; cd $REPO && git -C . push"	ALI-34 review: relative -C after intervening cd, inside ONE nested body → deny
+# --- ALI-34 (review 2026-09-09): a git push inside a QUOTED arg is not a real push span (no false deny) ---
+allow	$REPO	git commit -m "wip; git push later" && git -C $WT push	ALI-34 review F2: git push in a commit message is not a real span → allow (real push targets approved wt; was a false deny)
+deny	$REPO	git commit -m "wip; git push later" && git push	ALI-34 review F2: quoted-message push ignored, but the REAL bare push from a gated cwd still denies

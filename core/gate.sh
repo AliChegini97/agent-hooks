@@ -9,22 +9,30 @@
 # allows: outside an active ship-issue run this rule never fires.
 #
 # One publish path does NOT allow: when the target directory is given by an
-# unexpandable token ($VAR, ${VAR}, $(…), backtick), hook_target_dir would fall
-# back to cwd and check the wrong repo, so the gate cannot verify the marker —
+# unexpandable token ($VAR, ${VAR}, $(…), backtick), hook_target_dirs would fall
+# back to cwd for that span and check the wrong repo, so the gate cannot verify the marker —
 # it emits `ask` (naming the token) instead of allowing. If that cwd fallback is
 # itself gated the stronger `deny` still wins. Non-publish guards keep the
 # fail-toward-cwd behavior; only a publish turns "unknown target" into `ask`.
 #
-# The target repo is resolved with hook_target_dir: `git -C <dir>` wins, then
-# a leading `cd <dir> &&`/`;` prefix, else the agent's cwd (stdin cwd, which
-# follows worktrees — CLAUDE_PROJECT_DIR does not). A publish inside a one-level
-# nested LOCAL-shell body (bash/sh/zsh -c, eval) is resolved from THAT body,
-# against the outer leading-cd endpoint: the gate evaluates the outer command
-# AND every publishing body and takes the most restrictive of deny>ask>allow, so
-# `bash -c "git -C <gated> push"` from a non-gated cwd is caught (ALI-28). Publish
-# commands are matched as COMMANDS (quoted strings and heredoc bodies ignored),
-# so a commit message that mentions "git push" is not a push. `git push
-# --dry-run` still denies: a dry run reveals the intent to publish.
+# The target repos are resolved with hook_target_dirs — one per `git … push`
+# span in the string, EVERY span, not only the first. Per span, command-position
+# `cd` hops in the text before that span (`_hook_cwd_after_prefix`) set the
+# prefix cwd; `git -C <dir>` then composes against THAT cwd (so
+# `cd <gated> && git -C . push` is the gated repo, not `.` relative to the hook
+# cwd), else the span is the prefix cwd itself, else the agent's cwd (stdin
+# cwd, which follows worktrees — CLAUDE_PROJECT_DIR does not). So `git -C
+# <approved> push; git -C <gated> push` denies from an approved cwd (ALI-34),
+# and `git -C <approved> push; cd <gated> && git push` denies too. This is not
+# a full shell: no subshells, no pushd, no pipeline cwd. A publish inside a
+# one-level nested LOCAL-shell body (bash/sh/zsh -c, eval) is resolved from
+# THAT body (again every span in it), against the outer leading-cd endpoint as
+# the body's base cwd: the gate evaluates the outer command AND every publishing
+# body and takes the most restrictive of deny>ask>allow, so `bash -c "git -C
+# <gated> push"` from a non-gated cwd is caught (ALI-28). Publish commands are
+# matched as COMMANDS (quoted strings and heredoc bodies ignored), so a commit
+# message that mentions "git push" is not a push. `git push --dry-run` still
+# denies: a dry run reveals the intent to publish.
 # Input: HOOK_COMMAND, HOOK_CWD. Output: core protocol (docs/CONTRACT.md).
 set -u
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/hooklib.sh"
@@ -78,16 +86,19 @@ fi
 TAB=$(printf '\t')
 
 # _gate_decide <resolve-string> <base-cwd> → one line: `allow`, `ask<TAB><token>`
-# or `deny<TAB><issue>`. This is Gate 2a + Gate 2 + Gate 3 for ONE publish site.
+# or `deny<TAB><issue>`. This is Gate 2a + Gate 2 + Gate 3 for ONE publish site —
+# and for EVERY `git … push` span inside that site (ALI-34): a site is judged
+# by all of its pushes, not by the first one grep happened to find, so
+# `git -C <approved> push; git -C <gated> push` cannot hide behind its first push.
 #
 # Gate 2a — a publish whose target directory is given by an unexpandable token
-# ($VAR, ${VAR}, $(…), backtick) cannot be resolved here, so hook_target_dir
-# answers with the base cwd — under Cursor the orchestrator's checkout, where no
-# plan exists — which would silently allow a push whose real target may be a
-# gated worktree. We cannot PROVE the target is gated (the token may point at an
-# approved tree), so we do not deny; we refuse to *allow* on a guess → `ask`
-# (naming the token). A resolved target that IS gated (the cwd fallback included)
-# still `deny`s below — the stronger decision wins.
+# ($VAR, ${VAR}, $(…), backtick) cannot be resolved here, so hook_target_dirs
+# answers with the base cwd for that span — under Cursor the orchestrator's
+# checkout, where no plan exists — which would silently allow a push whose real
+# target may be a gated worktree. We cannot PROVE the target is gated (the token
+# may point at an approved tree), so we do not deny; we refuse to *allow* on a
+# guess → `ask` (naming the token). A resolved target that IS gated (the cwd
+# fallback included, on ANY span) still `deny`s below — the stronger decision wins.
 _gate_decide() {
   local rf="${1-}" bcwd="${2-}" utok target wt branch issue root
   utok=$(hook_target_unexpandable "$rf" "$bcwd" 'push') || utok=""
@@ -100,25 +111,32 @@ _gate_decide() {
   if [ -z "$utok" ] && hook_target_unexpandable "$(hook_mask_cmdsubs "$rf")" "$bcwd" 'push' >/dev/null 2>&1; then
     utok='a command substitution'
   fi
-  # Gate 2: resolve the repo the command targets. A target inside a .git dir
-  # (`cd repo/.git && git push`) maps back to its work tree.
-  target=$(hook_target_dir "$rf" "$bcwd" 'push')
-  if [ -n "$target" ] && [ -d "$target" ]; then
+  # Gate 2: resolve EVERY repo this site's pushes target — one line per
+  # `git … push` span (hook_target_dirs; a site with no git-push span, e.g. a
+  # bare `gh pr create`, yields its leading-cd endpoint exactly as before). Only
+  # the string's own spans are candidates — the base cwd is never injected — so
+  # `git -C <approved> push; git -C <approved> push` from a gated cwd still
+  # allows. A target inside a .git dir (`cd repo/.git && git push`) maps back to
+  # its work tree.
+  while IFS= read -r target; do
+    [ -n "$target" ] && [ -d "$target" ] || continue
     if ! hook_in_git_repo "$target"; then
       wt=$(hook_work_tree_of "$target") || wt=""
       [ -n "$wt" ] && target="$wt"
     fi
-    if hook_in_git_repo "$target"; then
-      branch=$(hook_branch "$target") || branch=""       # detached HEAD → no branch → not gated
-      issue=$(basename "$branch" 2>/dev/null) || issue=""
-      root=$(hook_repo_root "$target") || root=""
-      # Gate 3: active plan without its approval marker → deny.
-      if [ -n "$branch" ] && [ -n "$issue" ] && [ -n "$root" ] \
-         && [ -f "$root/.plans/$issue.md" ] && [ ! -f "$root/.plans/$issue.approved" ]; then
-        printf 'deny%s%s' "$TAB" "$issue"; return 0
-      fi
+    hook_in_git_repo "$target" || continue
+    branch=$(hook_branch "$target") || branch=""       # detached HEAD → no branch → not gated
+    issue=$(basename "$branch" 2>/dev/null) || issue=""
+    root=$(hook_repo_root "$target") || root=""
+    # Gate 3: active plan without its approval marker → deny. The first gated
+    # span decides the site: deny beats the ask a sibling span may carry.
+    if [ -n "$branch" ] && [ -n "$issue" ] && [ -n "$root" ] \
+       && [ -f "$root/.plans/$issue.md" ] && [ ! -f "$root/.plans/$issue.approved" ]; then
+      printf 'deny%s%s' "$TAB" "$issue"; return 0
     fi
-  fi
+  done <<EOF
+$(hook_target_dirs "$rf" "$bcwd" 'push')
+EOF
   [ -n "$utok" ] && { printf 'ask%s%s' "$TAB" "$utok"; return 0; }
   printf 'allow'
 }

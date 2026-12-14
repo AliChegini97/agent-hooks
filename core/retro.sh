@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# core/retro.sh — one-shot reminder that the ship-issue retro is missing.
+# core/retro.sh — one-shot reminder that the ship-issue journal line is missing.
 # If the target repo's branch basename <issue> has .plans/<issue>.approved but
 # .review/journal.md has no "RETRO <issue>" line and .review/.retro-nag-<issue>
 # does not exist yet: drop that (empty) marker — so the reminder fires ONCE per
@@ -43,10 +43,10 @@ issue=$(basename "$branch" 2>/dev/null) || exit 0
 root=$(hook_repo_root "$cwd") || exit 0
 [ -n "$root" ] || exit 0
 
-# Only nag after the SHIP GATE — an unapproved plan isn't retro-ready yet.
+# Only nag after the ship stop was approved — nothing has shipped before that.
 [ -f "$root/.plans/$issue.approved" ] || exit 0
 
-# Retro already recorded → done.
+# Journal line already recorded → done.
 grep -qF "RETRO $issue" "$root/.review/journal.md" 2>/dev/null && exit 0
 
 # Already nagged once for this issue (by either editor) → stay quiet forever.
@@ -56,5 +56,5 @@ nag="$root/.review/.retro-nag-$issue"
 mkdir -p "$root/.review" 2>/dev/null || exit 0
 : > "$nag" 2>/dev/null || exit 0
 
-printf 'followup\t%s\n' "Ship-issue Phase 13 retro not recorded for $issue — run the retro (promote/demote/calibrate) and append the RETRO line to .review/journal.md, or say why it's skipped. (This reminder fires once.)"
+printf 'followup\t%s\n' "ship-issue journal line not recorded for $issue — append the 'RETRO $issue (<ISSUE-ID>): …' line to .review/journal.md, or say why it's skipped. (This reminder fires once.)"
 exit 0

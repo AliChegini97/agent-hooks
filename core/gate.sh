@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# core/gate.sh — the SHIP GATE, enforced in architecture. Deny `git push` /
+# core/gate.sh — the ship gate, enforced in architecture. Deny `git push` /
 # `gh pr create` while the TARGET repo's current branch carries an active
-# ship-issue plan (.plans/<issue-id>.md, issue-id = branch basename) whose
+# ship-issue gate key (.plans/<issue-id>.md, issue-id = branch basename) whose
 # approval marker (.plans/<issue-id>.approved) is missing — the agent writes
-# that marker only after the user's explicit SHIP GATE approval, so the gate
+# that marker only after the user's explicit yes at the ship stop, so the gate
 # cannot be walked past as a banner. Every other path — non-publish commands,
 # no repo, detached HEAD, no plan file, marker present, any internal error —
 # allows: outside an active ship-issue run this rule never fires.
@@ -188,10 +188,10 @@ fi
 case "$final" in
   deny)
     printf 'decision\tdeny\nreason\t%s\n' \
-      "BLOCKED by SHIP GATE: .plans/$final_issue.approved not found. This branch has an active ship-issue plan; get the user's explicit SHIP GATE approval, then: touch .plans/$final_issue.approved and retry." ;;
+      "BLOCKED by the ship gate: .plans/$final_issue.approved not found. This branch has a ship-issue gate key (.plans/$final_issue.md); show the ship stop, wait for the user's explicit yes, then write .plans/$final_issue.approved and retry." ;;
   ask)
     printf 'decision\task\nreason\t%s\n' \
-      "SHIP GATE: cannot resolve this publish's target directory — it is given by '$final_tok', which embeds a shell expansion, so .plans/<branch>.approved in the target repo cannot be verified. Re-run with a literal absolute path for -C/cd (e.g. git -C /abs/worktree push), or confirm this push is intended." ;;
+      "Ship gate: cannot resolve this publish's target directory — it is given by '$final_tok', which embeds a shell expansion, so .plans/<branch>.approved in the target repo cannot be verified. Re-run with a literal absolute path for -C/cd (e.g. git -C /abs/worktree push), or confirm this push is intended." ;;
   *)
     printf 'decision\tallow\n' ;;
 esac

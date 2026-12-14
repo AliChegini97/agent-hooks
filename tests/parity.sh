@@ -30,6 +30,16 @@ setup() {
   mkdir -p "$REPO/.plans" "$REPO/.review"; printf 'plan\n' > "$REPO/.plans/pending.md"
   WT="$T/wt"; gitq -C "$REPO" worktree add -q "$WT" -b ach/approved 2>/dev/null
   mkdir -p "$WT/.plans" "$WT/.review"; printf 'plan\n' > "$WT/.plans/approved.md"; : > "$WT/.plans/approved.approved"
+  # retro journal fixtures: approved worktrees whose journal holds (a) only a LONGER
+  # basename's line, (b) this branch's line in the current format, (c) in the older one.
+  retro_wt() {   # $1 dir name, $2 branch basename, $3 journal line
+    gitq -C "$REPO" worktree add -q "$T/$1" -b "ach/$2" 2>/dev/null
+    mkdir -p "$T/$1/.plans" "$T/$1/.review"; printf 'plan\n' > "$T/$1/.plans/$2.md"; : > "$T/$1/.plans/$2.approved"
+    printf '%s\n' "$3" > "$T/$1/.review/journal.md"
+  }
+  retro_wt wt-prefix abc-12 'RETRO abc-123 (X-1): S, none'
+  retro_wt wt-new rec-1 'RETRO rec-1 (X-2): S, none'
+  retro_wt wt-old rec-2 'RETRO rec-2: promoted 0, demoted 0'
   printf 'Co-Authored-By: Claude <noreply@anthropic.com>\n' > "$T/attrib-msg.txt"
   mkdir -p "$T/notrepo" "$T/proj/sub" "$T/x" "$T/zoneA/sub"
   : > "$T/proj/.env"; : > "$T/proj/.env.local"; : > "$T/proj/.env.example"; : > "$T/proj/sub/.env.production"; : > "$T/x/.envrc"
@@ -202,7 +212,7 @@ for hook in "${hooks[@]}"; do
     c=$(run_claude "$hook" "$kind" "$cwd" "$input"); craw=$(cat "$T/raw-last" 2>/dev/null || true)
     # One-shot state (the retro marker) is shared across editors by design;
     # reset it between the two runs so the Cursor adapter sees the same fixture.
-    rm -f "$REPO/.review/.retro-nag-"* "$WT/.review/.retro-nag-"* 2>/dev/null
+    rm -f "$REPO/.review/.retro-nag-"* "$WT/.review/.retro-nag-"* "$T"/wt-*/.review/.retro-nag-* 2>/dev/null
     : > "$T/raw-last"
     u=$(run_cursor "$hook" "$kind" "$cwd" "$input"); uraw=$(cat "$T/raw-last" 2>/dev/null || true)
     ok=1
@@ -218,7 +228,7 @@ for hook in "${hooks[@]}"; do
       fail=$((fail + 1))
     fi
     # reset per-case state that hooks may leave behind
-    rm -f "$REPO/.review/.retro-nag-"* "$WT/.review/.retro-nag-"* 2>/dev/null
+    rm -f "$REPO/.review/.retro-nag-"* "$WT/.review/.retro-nag-"* "$T"/wt-*/.review/.retro-nag-* 2>/dev/null
   done < "$cases"
 done
 echo

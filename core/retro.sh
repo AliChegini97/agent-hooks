@@ -46,8 +46,16 @@ root=$(hook_repo_root "$cwd") || exit 0
 # Only nag after the ship stop was approved — nothing has shipped before that.
 [ -f "$root/.plans/$issue.approved" ] || exit 0
 
-# Journal line already recorded → done.
-grep -qF "RETRO $issue" "$root/.review/journal.md" 2>/dev/null && exit 0
+# Journal line already recorded → done. "RETRO <issue>" counts only where the
+# basename ends there, so a longer basename's line (abc-123 for abc-12) does not.
+awk -v k="RETRO $issue" '
+  { s = $0
+    while ((i = index(s, k)) > 0) {
+      c = substr(s, i + length(k), 1)
+      if (c == "" || c !~ /[A-Za-z0-9._-]/) { found = 1; exit }
+      s = substr(s, i + 1)
+    } }
+  END { exit !found }' "$root/.review/journal.md" 2>/dev/null && exit 0
 
 # Already nagged once for this issue (by either editor) → stay quiet forever.
 # Any existing marker file counts as spent, whatever its content.

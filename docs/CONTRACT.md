@@ -62,9 +62,12 @@ order, at least one line; a span with `-C` composes that `-C` against the cwd
 after command-position `cd` hops in the text before that span (`cd <gated> &&
 git -C .` is the gated repo); a span without `-C` is that prefix cwd (not only a
 leading chain), so a later bare push after an intervening `cd` is judged
-(ALI-34); `hook_target_unexpandable
+(ALI-34); a hop inside a one-level `{ … }` brace group or `( … )` subshell at
+command position counts too — a subshell's hops are scoped to it, a brace
+group's persist, a function body's (`f() { … }`) are ignored — still not a
+shell simulator: no pipelines, `pushd`/`popd`, `if`/loops (ALI-35); `hook_target_unexpandable
 cmd cwd [sub]` — the first `-C`/`cd` target token that embeds a shell expansion
-($VAR, ${VAR}, $(…), backtick), including a `cd` in every span's prefix, for a publish guard that must not let an unresolvable
+($VAR, ${VAR}, $(…), backtick), including a `cd` in every span's prefix, inside a group too, for a publish guard that must not let an unresolvable
 target fall back to cwd; `hook_in_git_repo`,
 `hook_work_tree_of`, `hook_common_dir`, `hook_ensure_scratch_excludes`), path
 matching with boundaries (`hook_text_mentions_path`, `hook_path_under`,

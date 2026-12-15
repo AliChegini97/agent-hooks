@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cursor beforeShellExecution adapter → core/gate.sh (SHIP GATE)
+# Cursor beforeShellExecution adapter → core/gate.sh (ship gate)
 # Registered with failClosed: true in hooks.json, so a decision is emitted on
 # every path — including a missing lib.
 set -u

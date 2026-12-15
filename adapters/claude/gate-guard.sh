@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Claude Code PreToolUse(Bash) adapter → core/gate.sh (SHIP GATE)
+# Claude Code PreToolUse(Bash) adapter → core/gate.sh (ship gate)
 # Known limitation: Claude has no failClosed; any internal error here allows.
 set -u
 _self="${BASH_SOURCE[0]}"; while [ -L "$_self" ]; do _t=$(readlink "$_self"); case "$_t" in /*) _self="$_t" ;; *) _self="$(dirname "$_self")/$_t" ;; esac; done

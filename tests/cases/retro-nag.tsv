@@ -13,3 +13,6 @@ followup	$WT	git -C $REPO status	input mentioning the unapproved repo does not s
 nofollowup	$REPO	echo "RETRO approved"	quoted text naming the approved issue is not a retro record and not a cwd
 nofollowup	$REPO	cat <<EOF\nRETRO approved\nEOF	heredoc body naming the approved issue is irrelevant to a stop hook
 followup	$WT	-	marker was cleared by the harness after the earlier $WT case → fires again (once-only is covered by an inline check, see report)
+followup	$T/wt-prefix	-	journal holds only `RETRO abc-123 …`; branch abc-12 is a prefix of it, not recorded → nag
+nofollowup	$T/wt-new	-	journal holds `RETRO rec-1 (X-2): …` (current format) for this branch → quiet
+nofollowup	$T/wt-old	-	journal holds `RETRO rec-2: …` (older format) for this branch → quiet

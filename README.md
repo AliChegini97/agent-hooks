@@ -24,9 +24,9 @@ and `cursor-starter/hooks.json` reference these adapters by file name.
 |---|---|---|---|
 | `snapshot` | `session-context` (SessionStart) | `session-context` (sessionStart) | repo snapshot; fetch + starter-drift line on startup only |
 | `identity-env` | `identity-env` (SessionStart + CwdChanged → `CLAUDE_ENV_FILE`) | `identity-rewrite` (preToolUse Shell) | `gh` uses the identity tree's `GH_CONFIG_DIR`, resolved from the shell's cwd at every Bash call |
-| `attribution` | `attribution-veto` | `attribution-veto` | no AI attribution in commit/PR text (`config/attribution-markers.txt`) |
+| `attribution` | `attribution-veto` | `attribution-veto` | no AI attribution in commit/PR text: `git commit`, `gh pr create\|new\|edit`, also with option words (`-R o/r`, `--title x`) before or after `pr` (`config/attribution-markers.txt`) |
 | `scratch` | `scratch-guard` | `scratch-guard` | `.plans/` and `.review/` never staged; git excludes kept |
-| `gate` | `gate-guard` | `gate-guard` | ship gate: no push/PR without `.plans/<issue>.approved` |
+| `gate` | `gate-guard` | `gate-guard` | ship gate: no `git push` and no `gh pr create` / `gh pr new` (also with option words such as `-R o/r` or `--title x` before or after `pr`) without `.plans/<issue>.approved`; `--head <branch>`, before or after the verb, is also judged by the worktree that has that branch checked out, and a `--head` that cannot be read (`"$B"`, `$(…)`, a word that is itself an expansion) asks while a worktree of that repository is gated. Not seen: `gh api`, the web page, `gh pr ready`, a publish inside a double-quoted command substitution (`url="$(gh pr create …)"`) |
 | `identity` | `identity-guard` | `identity-guard` | no `gh auth` mutation, identity-config writes, HTTPS remotes, other tree's identity files |
 | `secrets-shell` | `secrets-shell-guard` | `secrets-shell-guard` | credential paths in commands, `sudo`, keychain readers; `.env*` asks |
 | `secrets-read` | — (`Read(...)` deny mirror, `docs/secret-paths-claude.md`) | `secrets-guard` (beforeReadFile) | credential paths (`config/secret-paths.txt`) |

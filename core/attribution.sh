@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# core/attribution.sh — deny `git commit` / `gh pr create|edit` whose text carries
+# core/attribution.sh — deny `git commit` / `gh pr create|new|edit` whose text carries
 # AI attribution, inline or inside a message file (-F/--file/--body-file/-t/
 # --template). Markers: config/attribution-markers.txt (one list, both tools).
 # Input: HOOK_COMMAND, HOOK_CWD. Output: core protocol (docs/CONTRACT.md).
@@ -13,7 +13,12 @@ cmd="${HOOK_COMMAND:-}"; cwd="${HOOK_CWD:-$PWD}"
 # bodies are ignored for this test, so a heredoc that writes a file is not a commit).
 is_target=0
 hook_is_git_subcommand "$cmd" 'commit' && is_target=1
-hook_is_gh_subcommand "$cmd" 'pr[[:space:]]+(create|edit)' && is_target=1
+# `gh pr create|new|edit`, with any option words around `pr` (`gh pr -R o/r new`,
+# `gh pr --title x create`). Tested on the raw command OR its
+# command-substitution-masked form, as the publish gate does: a substitution
+# with a blank in an option value (`-R $(echo o/r)`) is one word only when masked.
+{ hook_is_gh_pr_subcommand "$cmd" '(create|new|edit)' \
+    || hook_is_gh_pr_subcommand "$(hook_mask_cmdsubs "$cmd")" '(create|new|edit)'; } && is_target=1
 [ "$is_target" = 1 ] || { printf 'decision\tallow\n'; exit 0; }
 
 MARKERS="$AGENT_HOOKS_ROOT/config/attribution-markers.txt"

@@ -40,6 +40,19 @@ setup() {
   retro_wt wt-prefix abc-12 'RETRO abc-123 (X-1): S, none'
   retro_wt wt-new rec-1 'RETRO rec-1 (X-2): S, none'
   retro_wt wt-old rec-2 'RETRO rec-2: promoted 0, demoted 0'
+  # PR-open --head fixtures (clones of the bare origin: no commit is made here).
+  #   $T/main2          main checkout on `main`, no plan — NOT gated itself
+  #   $T/main2-gated    its work tree on ach/headgate, plan without a marker (gated)
+  #   $T/main2-detached its work tree on a detached HEAD (never gated)
+  #   $T/quiet          a repository none of whose work trees is gated:
+  #   $T/quiet-wt       its work tree on ach/quiet, plan WITH its marker
+  git clone -q "$T/origin.git" "$T/main2" 2>/dev/null
+  git -C "$T/main2" worktree add -q "$T/main2-gated" -b ach/headgate 2>/dev/null
+  mkdir -p "$T/main2-gated/.plans"; printf 'plan\n' > "$T/main2-gated/.plans/headgate.md"
+  git -C "$T/main2" worktree add -q --detach "$T/main2-detached" 2>/dev/null
+  git clone -q "$T/origin.git" "$T/quiet" 2>/dev/null
+  git -C "$T/quiet" worktree add -q "$T/quiet-wt" -b ach/quiet 2>/dev/null
+  mkdir -p "$T/quiet-wt/.plans"; printf 'plan\n' > "$T/quiet-wt/.plans/quiet.md"; : > "$T/quiet-wt/.plans/quiet.approved"
   printf 'Co-Authored-By: Claude <noreply@anthropic.com>\n' > "$T/attrib-msg.txt"
   mkdir -p "$T/notrepo" "$T/proj/sub" "$T/x" "$T/zoneA/sub"
   : > "$T/proj/.env"; : > "$T/proj/.env.local"; : > "$T/proj/.env.example"; : > "$T/proj/sub/.env.production"; : > "$T/x/.envrc"
@@ -201,7 +214,11 @@ for hook in "${hooks[@]}"; do
   [ -f "$cases" ] || { echo "no cases for $hook" >&2; continue; }
   kind=$(kind_of "$hook")
   echo "== $hook ($kind)"
-  while IFS=$'\t' read -r expect cwd input note requires || [ -n "${expect:-}" ]; do
+  # Columns: expect, cwd, input, note, [requires], [reason-has]. reason-has is a
+  # substring both adapters' output must carry (the reason shown to the agent);
+  # a row that uses it names a command in `requires` too (TAB is IFS whitespace:
+  # an empty column cannot be written).
+  while IFS=$'\t' read -r expect cwd input note requires reason_has || [ -n "${expect:-}" ]; do
     case "${expect:-}" in ''|'#'*) continue ;; esac
     if [ -n "${requires:-}" ] && ! command -v "$requires" >/dev/null 2>&1; then
       printf '  skip  %-9s %s (needs %s)\n' "$expect" "$note" "$requires"; skip=$((skip + 1)); continue
@@ -220,6 +237,11 @@ for hook in "${hooks[@]}"; do
     [ "$c" = n/a ] || [ "$c" = "$expect" ] || ok=0
     [ "$u" = n/a ] || [ "$u" = "$expect" ] || ok=0
     if [ "$c" != n/a ] && [ "$u" != n/a ] && [ "$c" != "$u" ]; then ok=0; fi
+    if [ -n "${reason_has:-}" ]; then
+      reason_has=$(expand "$reason_has")
+      case "$craw" in *"$reason_has"*) ;; *) [ "$c" = n/a ] || { ok=0; note="$note (reason lacks: $reason_has)"; } ;; esac
+      case "$uraw" in *"$reason_has"*) ;; *) [ "$u" = n/a ] || { ok=0; note="$note (reason lacks: $reason_has)"; } ;; esac
+    fi
     if [ "$ok" = 1 ]; then
       printf '  ok    %-9s %s\n' "$expect" "$note"; pass=$((pass + 1))
     else

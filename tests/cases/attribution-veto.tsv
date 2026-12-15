@@ -15,3 +15,18 @@ allow	$REPO	cat <<'EOF' > fixtures/msg.txt\nCo-Authored-By: someone <x@y>\nEOF	h
 allow	$REPO	git log --format='%(trailers:key=Co-authored-by)' -5	log, not commit
 allow	$REPO	echo 'git commit -m "Co-Authored-By: x"' > run.sh	quoted command text is not a commit
 deny	$REPO	git -p commit -m "x" -m "Co-Authored-By: Claude <noreply@anthropic.com>"	-p global flag
+# --- PR-open forms (2026-12-14): `gh pr new`, -R/--repo between gh, pr and the verb ---
+deny	$REPO	gh pr new --title x --body "Generated with Codex"	alias `new` carries a footer → deny (was allow)
+deny	$REPO	gh pr -R owner/repo create --title x --body "see https://cursor.com/agents"	-R between pr and the verb → deny (was allow)
+deny	$REPO	gh --repo owner/repo pr edit 12 --body "Generated with Codex"	--repo <x> between gh and pr, pr edit → deny (was allow)
+deny	$REPO	gh pr --repo=owner/repo new --body-file=$T/attrib-msg.txt	--repo=<x> form, marker inside the body file → deny (was allow)
+allow	$REPO	gh pr -R owner/repo new --title x --body y	new forms without a marker → allow
+allow	$REPO	gh pr -R owner/repo list --search "co-authored-by: x"	-R with a verb that is not create/new/edit → allow
+# --- PR-open forms, review round (2026-12-14): any option word between gh, pr and the verb; raw OR substitution-masked ---
+deny	$REPO	gh pr --title x create --body "Co-Authored-By: Claude <noreply@anthropic.com>"	F1: a value-taking flag between pr and the verb → deny (was allow)
+deny	$REPO	gh --title x pr new --body "Generated with Codex"	F1: flag and value between gh and pr → deny (was allow)
+deny	$REPO	gh pr -B main edit 12 --body-file $T/attrib-msg.txt	F1: pr edit behind a flag, marker in the body file → deny (was allow)
+deny	$REPO	gh pr -R $(echo o/r) new --body "Co-Authored-By: Claude <noreply@anthropic.com>"	F4: substitution with a blank as the -R value before the verb → deny (was allow)
+deny	$REPO	gh pr -R `echo o/r` edit 12 --body "Generated with Codex"	F4: backtick substitution as the -R value → deny (was allow)
+allow	$REPO	gh pr --title x create --body y	F1: new spelling without a marker → allow
+allow	$REPO	gh pr -R $(echo o/r) list --search "co-authored-by: x"	F4: masked form with a verb that is not create/new/edit → allow

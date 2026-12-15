@@ -335,6 +335,23 @@ GIT_OPTS_RE="(-[Cc][[:space:]]*${GIT_DIR_TOKEN_RE}[[:space:]]+|-[pP][[:space:]]+
 CD_DIR_TOKEN_RE='("([^"]|\$\(([^()]|\$\([^)]*\))*\))*"|'\''[^'\'']+'\''|`[^`]*`|[^[:space:];&|]+)'
 hook_is_git_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "git[[:space:]]+${GIT_OPTS_RE}${2}"; }
 hook_is_gh_subcommand()  { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${2}"; }
+# `gh [opts] pr [opts] <verb>` — gh routes to `pr <verb>` past ANY option word
+# placed between `gh`, `pr` and the verb, not only its repo override: a
+# `--flag=value` or `-Xvalue` word, and a `--flag value` / `-X value` pair (the
+# word after a flag is taken as its value). `gh pr --title x create`,
+# `gh -R o/r pr new`, `gh pr -B main create`, `gh pr --fill=true create` all
+# open a pull request, so a matcher that wants `pr` right after `gh` and the
+# verb right after `pr` misses them. An option is matched here with an OPTIONAL
+# value word. That is a superset of what gh routes — `gh pr -R new list` (a
+# repository literally named `new`) and `gh pr --help create` over-match — and
+# it is the price of not depending on gh's table of boolean flags. The text is
+# hook_code_only output (quoted strings emptied to `""`), so a word holds no
+# blank, and a word never crosses a command separator. <verb-ERE> must carry
+# its own parentheses when it is an alternation: '(create|new)'. A value given
+# by a command substitution with blanks (`-R $(git config x)`) is one word only
+# in the hook_mask_cmdsubs form: callers test the raw command OR the masked one.
+GH_OPTS_RE="(-[^[:space:];&|()\`]*([[:space:]]+[^-[:space:];&|()\`][^[:space:];&|()\`]*)?[[:space:]]+)*"
+hook_is_gh_pr_subcommand() { hook_cmd_matches "$(hook_code_only "${1-}")" "gh[[:space:]]+${GH_OPTS_RE}pr[[:space:]]+${GH_OPTS_RE}${2}"; }
 
 # ============================================================================ repo
 # _hook_resolve_dir <token> <base>: absolute path of a LITERAL directory token
@@ -609,6 +626,319 @@ EOF
     rest=$(printf '%s' "$rest" | sed -E "s/^[[:space:]]*cd[[:space:]]+${CD_DIR_TOKEN_RE}[[:space:]]*(&&|;)//")
     _hook_dir_token_unexpandable "$d" && { printf '%s' "$d"; return 0; }
   done
+  return 1
+}
+# _hook_gh_pr_scan <text>: reads ONE gh command — <text> is view text (quotes
+# kept, one line) starting right after a command-position `gh` — as shell words,
+# up to the first unquoted `;`, `&`, `|`, `)` or the closing backtick of an
+# enclosing substitution. Prints nothing unless the words are
+# `[opts] pr [opts] create|new` (the same option grammar as GH_OPTS_RE, on real
+# words); otherwise, one fact per line:
+#   open                      always, first
+#   head<TAB><branch>         a LITERAL value of `--head <b>`, `--head=<b>`,
+#                             `-H <b>`, `-H<b>`, `-H=<b>` (also behind gh's
+#                             boolean shorthands, `-dH <b>`) — anywhere in the
+#                             command, before or after `pr` and the verb
+#   unreadable<TAB><word>     a word that may carry --head but cannot be read
+# What is read and what is not:
+# - A quoted string is one word, so a `--head` inside a value (`--title "use
+#   --head x"`) is text; so is a `--head` on a later command, or after `--`.
+# - A redirection ends a word, not the command, and its target is no argument.
+# - `$(…)`, a backtick pair, `<(…)` and `>(…)` are stepped over as part of their
+#   word. Inside `$(…)` quoted strings, nested substitutions and a heredoc body
+#   (the usual `--body "$(cat <<'EOF' … EOF)"`) are stepped over too, so a `)`,
+#   a quote or a `--head` in there neither ends the scan nor is read as a flag.
+#   A substitution that never closes makes the command unreadable.
+# - Unreadable: the value of --head/-H when it embeds an expansion ($VAR, $(…),
+#   backtick, $'…'); a word that is an expansion and is neither the value of the
+#   flag before it nor glued to another flag (`$EXTRA`, `"$@"`, `-d$X` — it may
+#   expand to `--head <b>`); a brace expansion (`{--head,b}`) unless it is glued
+#   to another `--flag=`. An expansion that is the value of another flag
+#   (`--title "$T"`, `--body "$(…)"`, `-b"$B"`, `-R $(…)`) is not a head.
+_hook_gh_pr_scan() {
+  printf '%s\n' "${1-}" | awk '
+    function setdyn() { if (!dyn) { dyn = 1; lp = cur } }
+    function flush() {
+      if (has) { nt++; tok[nt] = cur; dynt[nt] = dyn; lpt[nt] = lp; brt[nt] = br; bpt[nt] = bp; rdt[nt] = rnext; rnext = 0 }
+      cur = ""; has = 0; dyn = 0; lp = ""; bo = 0; bc = 0; br = 0; bp = ""
+    }
+    function unread(t) { gsub(/\t/, " ", t); if (length(t) > 60) t = substr(t, 1, 57) "..."; print "unreadable\t" t }
+    # every word in tok[a..b] is an option word or the one word after an option word
+    function optseq(a, b,    k) {
+      for (k = a; k <= b; k++) {
+        if (substr(tok[k], 1, 1) == "-") continue
+        if (k > a && substr(tok[k - 1], 1, 1) == "-") continue
+        return 0
+      }
+      return 1
+    }
+    # index just past the double-quoted string that opens at j; 0 when it never closes
+    function dq_end(j,    d, k) {
+      j++
+      while (j <= n) {
+        d = substr(line, j, 1)
+        if (d == "\\") { j += 2; continue }
+        if (d == "\"") return j + 1
+        if (d == "`" || substr(line, j, 2) == "$(") { k = sub_end(j); if (!k) return 0; j = k; continue }
+        j++
+      }
+      return 0
+    }
+    # A heredoc opener at j inside a substitution. View text has already dropped
+    # the word and the body of an opener seen outside quotes (a bare `<<` is
+    # left); one inside a double-quoted substitution still has both, its lines
+    # joined by `;`. Returns the index to go on from — the `;` that ends the
+    # terminator line — or 0 when that line is missing.
+    function hd_end(j,    w, t, s, e, seg) {
+      j += 2; if (substr(line, j, 1) == "-") j++
+      while (j <= n && substr(line, j, 1) ~ /[ \t]/) j++
+      w = substr(line, j)
+      if (!match(w, /^["'\'']?[A-Za-z_][A-Za-z0-9_]*["'\'']?/)) return j
+      t = substr(w, 1, RLENGTH); gsub(/["'\'']/, "", t); j += RLENGTH
+      s = index(substr(line, j), ";"); if (!s) return 0
+      s = j + s
+      while (s <= n + 1) {
+        e = index(substr(line, s), ";")
+        seg = (e ? substr(line, s, e - 1) : substr(line, s))
+        gsub(/^[ \t]+|[ \t]+$/, "", seg)
+        if (seg == t) return (e ? s + e - 1 : n + 1)
+        if (!e) return 0
+        s = s + e
+      }
+      return 0
+    }
+    # index just past the substitution that opens at i — a backtick, or the
+    # two-character opener of $(…), <(…), >(…); 0 when it never closes
+    function sub_end(i,    j, d, k, depth) {
+      if (substr(line, i, 1) == "`") {
+        j = i + 1
+        while (j <= n && substr(line, j, 1) != "`") { if (substr(line, j, 1) == "\\") j++; j++ }
+        return (j <= n ? j + 1 : 0)
+      }
+      depth = 1; j = i + 2
+      while (j <= n) {
+        d = substr(line, j, 1)
+        if (d == "\\") { j += 2; continue }
+        if (d == "'\''") { k = index(substr(line, j + 1), "'\''"); if (!k) return 0; j += k + 1; continue }
+        if (d == "\"") { k = dq_end(j); if (!k) return 0; j = k; continue }
+        if (d == "`") { k = sub_end(j); if (!k) return 0; j = k; continue }
+        if (substr(line, j, 3) == "<<<") { j += 3; continue }
+        if (substr(line, j, 2) == "<<") { k = hd_end(j); if (!k) return 0; j = k; continue }
+        if (d == "(") depth++
+        else if (d == ")") { depth--; if (depth == 0) return j + 1 }
+        j++
+      }
+      return 0
+    }
+    BEGIN {
+      nb = split("--draft --fill --fill-first --fill-verbose --dry-run --editor --web --no-maintainer-edit --help", bl, " ")
+      for (x = 1; x <= nb; x++) boollong[bl[x]] = 1
+    }
+    NR == 1 {
+      line = $0; n = length(line); i = 1; q = ""; nt = 0; bad = ""; rnext = 0
+      cur = ""; has = 0; dyn = 0; lp = ""; bo = 0; bc = 0; br = 0; bp = ""
+      while (i <= n) {
+        c = substr(line, i, 1); c2 = substr(line, i, 2)
+        if (q == "s") { if (c == "'\''") q = ""; else cur = cur c; i++; continue }
+        if (c == "\\") { cur = cur substr(line, i + 1, 1); has = 1; i += 2; continue }
+        if (c == "`" || c2 == "$(" || (q == "" && (c2 == "<(" || c2 == ">("))) {
+          e = sub_end(i)
+          if (e) { setdyn(); has = 1; cur = cur substr(line, i, e - i); i = e; continue }
+          if (c == "`" && q == "") break      # the closing backtick of an enclosing substitution
+          bad = "a substitution that does not close"; break
+        }
+        if (q == "d") {
+          if (c == "\"") q = ""; else { if (c == "$") setdyn(); cur = cur c }
+          i++; continue
+        }
+        if (c == "'\''") { q = "s"; has = 1; i++; continue }
+        if (c == "\"") { q = "d"; has = 1; i++; continue }
+        if (c ~ /[ \t]/) { flush(); i++; continue }
+        # A redirection ends the word but not the command, and the word after it
+        # is its target, not an argument: `--head b>log`, `2>&1`, `&>log`, `>>log`.
+        # A bare `<<` is a heredoc opener whose word the view already dropped.
+        if (c == "&" && substr(line, i + 1, 1) == ">") {
+          flush(); i += 2; if (substr(line, i, 1) == ">") i++
+          rnext = 1; continue
+        }
+        if (c == "<" || c == ">") {
+          flush()
+          if (c2 == "<<") { i += 2; continue }
+          i++; if (substr(line, i, 1) == ">") i++
+          if (substr(line, i, 1) ~ /[&|]/) i++
+          rnext = 1; continue
+        }
+        if (c ~ /[;&|()]/) break
+        if (c == "$") setdyn()
+        if (c == "{") { if (!bo) { bo = 1; bp = cur } }
+        else if (bo && (c == "," || c2 == "..")) bc = 1
+        else if (c == "}" && bo && bc) br = 1
+        cur = cur c; has = 1; i++
+      }
+      flush()
+
+      p = 0; v = 0
+      for (a = 1; a <= nt && !v; a++) {
+        if (dynt[a] || tok[a] != "pr" || !optseq(1, a - 1)) continue
+        for (b = a + 1; b <= nt; b++)
+          if (!dynt[b] && (tok[b] == "create" || tok[b] == "new") && optseq(a + 1, b - 1)) { p = a; v = b; break }
+      }
+      if (!v) exit
+      print "open"
+      if (bad != "") unread(bad)
+
+      pf = 0
+      for (k = 1; k <= nt; k++) {
+        if (k == p || k == v) { pf = 0; continue }
+        if (rdt[k]) continue
+        t = tok[k]; isval = pf; pf = 0
+        if (brt[k]) {                       # brace expansion: more than one word
+          if (bpt[k] ~ /^--[A-Za-z0-9-]+=/ && bpt[k] !~ /^--head=/) continue
+          unread(t); continue
+        }
+        if (dynt[k]) {
+          l = lpt[k]                        # the literal text before the first expansion
+          if (l ~ /^--head=/ || l ~ /^-[defw]*H/) { unread(t); continue }
+          if (isval) continue
+          if (l ~ /^--[A-Za-z0-9-]+=/) continue
+          if (l ~ /^-[A-Za-z]/) { s = l; sub(/^-[defw]*/, "", s); if (s != "") continue; unread(t); continue }
+          if (l != "" && substr(l, 1, 1) != "-") continue
+          unread(t); continue
+        }
+        if (t == "--" && k > v) break
+        if (t == "--head" || t ~ /^-[defw]*H$/) {
+          k++
+          if (k > nt) break
+          if (dynt[k] || brt[k]) unread(tok[k]); else print "head\t" tok[k]
+          continue
+        }
+        if (t ~ /^--head=/) { print "head\t" substr(t, 8); continue }
+        if (t ~ /^-[defw]*H./) { sub(/^-[defw]*H=?/, "", t); print "head\t" t; continue }
+        # does this flag take the next word as its value?
+        if (t ~ /^--/) { if (t !~ /=/ && !(t in boollong)) pf = 1; continue }
+        if (t ~ /^-[A-Za-z]/) { s = t; sub(/^-[defw]*/, "", s); if (length(s) == 1) pf = 1; continue }
+      }
+    }'
+}
+# _hook_worktree_of_branch <dir> <branch>: the work tree of <dir>'s repository
+# that has <branch> checked out (`git worktree list --porcelain`); prints
+# nothing when <dir> is not in a repository or no work tree is on that branch.
+_hook_worktree_of_branch() {
+  local dir="${1-}" br="${2-}"
+  [ -n "$dir" ] && [ -d "$dir" ] && [ -n "$br" ] || return 0
+  git -C "$dir" worktree list --porcelain 2>/dev/null \
+    | WANT="refs/heads/$br" awk '
+        /^worktree / { wt = substr($0, 10) }
+        /^branch /   { if (substr($0, 8) == ENVIRON["WANT"]) { print wt; exit } }'
+}
+# _hook_gated_worktree <dir>: the first work tree of <dir>'s repository whose
+# branch carries a ship-issue plan (.plans/<branch basename>.md) without its
+# marker (.approved) — the ship gate's own test, over every work tree.
+# Prints nothing when there is none or <dir> is not in a repository.
+_HOOK_US=$(printf '\037')   # field separator that is not IFS whitespace: empty fields survive `read`
+_hook_gated_worktree() {
+  local dir="${1-}" wt br issue
+  [ -n "$dir" ] && [ -d "$dir" ] || return 0
+  while IFS="$_HOOK_US" read -r wt br; do
+    [ -n "$wt" ] && [ -n "$br" ] || continue
+    issue="${br##*/}"
+    if [ -n "$issue" ] && [ -f "$wt/.plans/$issue.md" ] && [ ! -f "$wt/.plans/$issue.approved" ]; then
+      printf '%s' "$wt"; return 0
+    fi
+  done <<EOF
+$(git -C "$dir" worktree list --porcelain 2>/dev/null | SEP="$_HOOK_US" awk '
+    /^worktree / { wt = substr($0, 10) }
+    /^branch refs\/heads\// { print wt ENVIRON["SEP"] substr($0, 19) }')
+EOF
+  return 0
+}
+# _hook_gh_pr_sites <cmd> <cwd>: what _hook_gh_pr_scan reads from EVERY
+# command-position `gh` in <cmd>, one fact per line, each prefixed with the cwd
+# that command runs in: `<pcwd><US>open`, `<pcwd><US>head<US><branch>`,
+# `<pcwd><US>unreadable<US><word>` (<US> = _HOOK_US). Same span discipline as
+# hook_target_dirs: a `gh` inside a quoted string is text and is skipped, and
+# <pcwd> is where the command-position `cd` hops before the command lead to.
+# The words are read by the scanner, not by a pattern over the view, so a
+# quoted value with blanks or a command substitution between `gh`, `pr` and the
+# verb cannot hide the command from the --head lookup. Backstop: when publish
+# detection (hook_is_gh_pr_subcommand, raw or masked) sees a PR-open command
+# that the scanner did not recognise anywhere, one `unreadable` line is printed
+# — detection and extraction disagreeing is never read as "no --head".
+_hook_gh_pr_sites() {
+  local cmd="${1-}" cwd="${2-}" view spans m rest rel prefix consumed pcwd fact seen=""
+  local tab; tab=$(printf '\t')
+  # As in _hook_view_semi: a separator glued to `gh` gets its own space, so the
+  # text before the span still ends in the `;`/`&&` a cd hop needs.
+  view=$(hook_code_view "$cmd" | tr '\n' ';' | sed -E 's/([;&|])(gh[[:space:]])/\1 \2/g')
+  spans=$(printf '%s' "$view" | grep -oE "(^|[;&|(\`[:space:]])gh[[:space:]]" 2>/dev/null)
+  rest="$view"; consumed=""
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    rel="${rest%%"$m"*}"
+    prefix="${consumed}${rel}"
+    consumed="${prefix}${m}"
+    rest="${rest#"$rel$m"}"
+    _hook_ends_open_quote "$prefix" && continue
+    pcwd=""
+    while IFS= read -r fact; do
+      [ -n "$fact" ] || continue
+      [ -n "$pcwd" ] || pcwd=$(_hook_cwd_after_prefix "$prefix" "$cwd")
+      seen=1
+      case "$fact" in
+        *"$tab"*) printf '%s%s%s%s%s\n' "$pcwd" "$_HOOK_US" "${fact%%"$tab"*}" "$_HOOK_US" "${fact#*"$tab"}" ;;
+        *)        printf '%s%s%s\n' "$pcwd" "$_HOOK_US" "$fact" ;;
+      esac
+    done <<EOF
+$(_hook_gh_pr_scan "$rest")
+EOF
+  done <<EOF
+$spans
+EOF
+  if [ -z "$seen" ] && { hook_is_gh_pr_subcommand "$cmd" '(create|new)' \
+       || hook_is_gh_pr_subcommand "$(hook_mask_cmdsubs "$cmd")" '(create|new)'; }; then
+    printf '%s%s%s%s%s\n' "$(hook_leading_cd_dir "$cmd" "$cwd")" "$_HOOK_US" unreadable "$_HOOK_US" 'this gh pr command'
+  fi
+  return 0
+}
+# hook_gh_pr_head_dirs <cmd> <cwd>: for the publish gate. `gh pr create|new
+# --head <branch>` opens a pull request for <branch>, which need not be the
+# branch of the directory the command runs in — so for every such command in
+# <cmd> this prints the work tree that has <branch> checked out, one per line
+# (looked up in the repository of the cwd that command runs in).
+# `<user>:<branch>` names the same branch. Nothing is printed for a command
+# without --head, a branch no work tree is on, or a cwd outside a repository:
+# the caller's cwd rule is then the only judge. A head that cannot be read is
+# hook_gh_pr_head_unreadable's business.
+hook_gh_pr_head_dirs() {
+  local pcwd kind val wt
+  while IFS="$_HOOK_US" read -r pcwd kind val; do
+    [ "$kind" = head ] && [ -n "$val" ] || continue
+    wt=$(_hook_worktree_of_branch "$pcwd" "${val#*:}")
+    [ -n "$wt" ] && printf '%s\n' "$wt"
+  done <<EOF
+$(_hook_gh_pr_sites "${1-}" "${2-}")
+EOF
+  return 0
+}
+# hook_gh_pr_head_unreadable <cmd> <cwd>: the --head counterpart of
+# hook_target_unexpandable. Prints `<word><TAB><gated work tree>` and returns 0
+# when a PR-open command in <cmd> carries a head that cannot be read (see
+# _hook_gh_pr_scan) AND some work tree of the repository it runs in has a plan
+# without its marker (_hook_gated_worktree) — the unread head may be that
+# branch, so the publish gate must not turn it into an allow. Prints nothing
+# and returns 1 otherwise: with no gated work tree in that repository (or
+# outside a repository) an unreadable head has nothing to hide, and ordinary
+# use stays quiet.
+hook_gh_pr_head_unreadable() {
+  local pcwd kind val g
+  while IFS="$_HOOK_US" read -r pcwd kind val; do
+    [ "$kind" = unreadable ] || continue
+    g=$(_hook_gated_worktree "$pcwd") || g=""
+    [ -n "$g" ] || continue
+    printf '%s\t%s' "$val" "$g"; return 0
+  done <<EOF
+$(_hook_gh_pr_sites "${1-}" "${2-}")
+EOF
   return 1
 }
 # True only inside a WORK TREE: inside a .git directory `rev-parse` prints

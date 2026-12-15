@@ -1,4 +1,4 @@
-# expect	cwd	input	note	[requires]
+# expect	cwd	input	note	[requires]	[reason-has: text both adapters must show; needs a requires value]
 deny	$REPO	git push	gated branch, plain push
 deny	$REPO	git push -u origin ach/pending	gated branch, push with args
 deny	$REPO	gh pr create --title x --body y	gated branch, pr create
@@ -156,3 +156,119 @@ deny	$WT	bash -c "git -C $WT push; cd $REPO && git -C . push"	ALI-34 review: rel
 # --- ALI-34 (review 2026-09-09): a git push inside a QUOTED arg is not a real push span (no false deny) ---
 allow	$REPO	git commit -m "wip; git push later" && git -C $WT push	ALI-34 review F2: git push in a commit message is not a real span → allow (real push targets approved wt; was a false deny)
 deny	$REPO	git commit -m "wip; git push later" && git push	ALI-34 review F2: quoted-message push ignored, but the REAL bare push from a gated cwd still denies
+
+# --- PR-open forms (2026-12-14): `gh pr new` (alias of create), -R/--repo between gh, pr and the verb, --head judged by its worktree ---
+# gh accepts the repo override before `pr` and between `pr` and the verb, and `new` is an alias of `create`; none of these
+# were seen as a publish (silent allow on a gated branch). `--head <branch>` opens a PR for ANOTHER branch than the cwd's:
+# the worktree that has <branch> checked out is judged too (git worktree list), stronger decision wins; no worktree → unchanged.
+deny	$REPO	gh pr new --fill	pr-open: alias `new` on a gated branch → deny (was allow)
+allow	$WT	gh pr new --fill	pr-open: alias `new`, marker present → allow
+deny	$REPO	gh pr -R owner/repo create --fill	pr-open: -R between pr and the verb → deny (was allow)
+deny	$REPO	gh -R owner/repo pr create --fill	pr-open: -R between gh and pr → deny (was allow)
+deny	$REPO	gh pr --repo owner/repo create --title x --body y	pr-open: --repo <x> between pr and the verb → deny (was allow)
+deny	$REPO	gh --repo=owner/repo pr new --fill	pr-open: --repo=<x> before pr, alias verb → deny (was allow)
+deny	$REPO	gh -R "owner/repo" pr -R owner/repo new --fill	pr-open: quoted -R value, override in both places → deny (was allow)
+deny	$WT	bash -c "gh pr -R owner/repo new --fill -H ach/pending"	pr-open: new forms inside a nested body, gated --head → deny (was allow)
+deny	$WT	cd $REPO && gh pr --repo=owner/repo new --fill	pr-open: cd prefix into the gated repo, --repo= form → deny (was allow)
+allow	$WT	gh pr -R owner/repo create --fill	pr-open: -R form from the approved worktree → allow
+allow	$REPO	gh pr -R owner/repo view 12	pr-open: -R with a verb that does not open a PR → allow
+allow	$REPO	gh pr --repo owner/repo list --search create	pr-open: `create` as a later argument is not the verb → allow
+allow	$REPO	echo "gh pr new --fill"	pr-open: quoted `gh pr new` is not a command → allow
+allow	$REPO	cat <<'EOF' > runbook.md\ngh pr -R owner/repo new --head ach/pending\nEOF	pr-open: heredoc body is not a command → allow
+deny	$WT	gh pr create --head ach/pending --fill	pr-open --head: branch checked out in the gated repo, from the approved cwd → deny (was allow)
+deny	$WT	gh pr create --fill --head=ach/pending	pr-open --head: --head=<branch> form → deny (was allow)
+deny	$WT	gh pr new -H ach/pending --title x --body y	pr-open --head: -H <branch> with the alias verb → deny (was allow)
+deny	$WT	gh pr create --title "x y" --head "ach/pending"	pr-open --head: quoted branch after a quoted value → deny (was allow)
+deny	$WT	gh pr -R owner/repo create --base main --head owner:ach/pending	pr-open --head: <user>:<branch> form names the same branch → deny (was allow)
+deny	$WT	git -C $WT push; gh pr create --head ach/pending --fill	pr-open --head: after an approved push span the gated head still denies (was allow)
+allow	$WT	gh pr create --head ach/approved --fill	pr-open --head: branch's worktree carries the marker → allow
+allow	$WT	gh pr create --head main --fill	pr-open --head: branch exists but has no worktree → changes nothing
+allow	$WT	gh pr create --head no/such-branch --fill	pr-open --head: unknown branch → changes nothing
+deny	$REPO	gh pr create --head ach/approved --fill	pr-open --head: approved head does not lift the cwd rule (gated cwd) → deny
+allow	$WT	gh pr create --title "use --head ach/pending" --fill	pr-open --head: --head inside a quoted title is text, not the flag → allow
+allow	$WT	gh pr create --fill; echo --head ach/pending	pr-open --head: --head on a later command is not this PR's flag → allow
+allow	$T/notrepo	gh pr create -R owner/repo --head ach/pending --fill	pr-open --head: cwd is not a repo, no worktree list to consult → changes nothing
+allow	$REPO	gh pr view --head ach/pending	pr-open --head: not a PR-opening verb → allow
+
+# --- PR-open forms, review round (2026-12-14) ---
+# Fixtures (tests/parity.sh): $T/main2 = a main checkout on `main` with no plan (NOT gated); $T/main2-gated = its work tree on
+# ach/headgate, plan without marker; $T/main2-detached = its work tree on a detached HEAD; $T/quiet (+ $T/quiet-wt, plan AND marker)
+# = a repository with no gated work tree. Variable names in these rows avoid the $T/$WT/$REPO prefixes expand() rewrites.
+# F1: gh routes ANY option word (and its value word) placed between `gh`, `pr` and the verb to `pr create`, not only -R/--repo.
+deny	$REPO	gh pr --title x create --fill	F1: a value-taking flag between pr and the verb → deny (was allow)
+deny	$REPO	gh pr -B main new --fill	F1: short flag with its value between pr and the alias verb → deny (was allow)
+deny	$REPO	gh --title x pr create --fill	F1: flag and value between gh and pr → deny (was allow)
+deny	$REPO	gh pr --fill=true create	F1: --flag=value between pr and the verb → deny (was allow)
+deny	$REPO	gh pr -t "my title" -b "my body" create	F1: two flags with quoted values before the verb → deny (was allow)
+deny	$T/main2	gh pr -H ach/headgate create --fill	F1: -H BEFORE the verb is this PR's head → its gated work tree denies (was allow)
+deny	$T/main2	gh pr --head ach/headgate new --fill	F1: --head before the alias verb → deny (was allow)
+deny	$T/main2	gh -H ach/headgate pr create --fill	F1: -H between gh and pr → deny (was allow)
+allow	$WT	gh pr --title x create --fill	F1: same spelling from the approved worktree → allow
+allow	$REPO	gh pr checkout 12 -b new	F1: `new` as a later value of another pr verb is not the verb → allow
+allow	$REPO	gh -R owner/repo issue create --title "pr create"	F1: options before another command group; `pr create` only inside a quoted title → allow
+allow	$REPO	gh pr -R owner/repo --json title view 12	F1: options before a verb that does not open a PR → allow
+# F3: a --head value that is not a literal cannot be read. Never turned into an allow while some work tree of that repository
+# is gated (ask, as for an unresolvable -C/cd target); quiet when no work tree of the repository is gated.
+ask	$T/main2	B=ach/headgate; gh pr create --head "$B" --fill	F3: --head from a variable, a sibling work tree is gated → ask (was allow)
+ask	$T/main2	gh pr create --head "$(git -C $T/main2-gated branch --show-current)" --fill	F3: --head from a command substitution → ask (was allow)
+ask	$T/main2	gh pr create --head $'ach/headgate' --fill	F3: ANSI-C quoted --head value → ask (was allow)
+ask	$T/main2	gh pr create --head=$B --fill	F3: --head=<expansion> → ask (was allow)
+ask	$T/main2	gh pr new --fill -H$B	F3: -H<expansion>, alias verb → ask (was allow)
+ask	$T/main2	gh pr -H "$B" create --fill	F3+F1: unreadable -H before the verb → ask (was allow)
+ask	$WT	gh pr create --head "$B" --fill	F3: approved cwd, the main checkout of the same repository is gated → ask (was allow)
+ask	$WT	bash -c "gh pr create --head $B --fill"	F3: unreadable --head inside a nested body → ask (was allow)
+deny	$REPO	gh pr create --head "$B" --fill	F3: gated cwd → the cwd rule still denies (deny beats ask)
+allow	$T/quiet	gh pr create --head "$B" --fill	F3: no work tree of this repository is gated → unreadable --head stays quiet
+allow	$T/quiet-wt	gh pr create --head "$B" --fill	F3: the only plan in this repository has its marker → quiet
+allow	$T/notrepo	gh pr create --head "$B" --fill	F3: cwd outside a repository → nothing to consult → allow
+allow	$T/main2	gh pr create --title "$NAME" --body "$(cat notes.md)" --fill	F3: expansions as the VALUES of other flags are not a head → allow
+allow	$T/main2	gh pr create --title="$NAME" -b"$BODY" --base main	F3: expansion glued to another flag (--title=…, -b…) → allow
+allow	$T/main2	gh pr create --fill > "$LOG" 2>&1	F3: an expansion as a redirection target is not an argument → allow
+allow	$T/main2	gh pr create --title "x" --body "$(cat <<'EOF'\n## Summary\n- don't break "this" (or that :)\n- uses $HOME and `ticks`\nEOF\n)"	F3: the usual heredoc body inside a quoted substitution is one value → allow
+deny	$T/main2	gh pr create --title "x" --body "$(cat <<'EOF'\n## Summary\n- don't break "this" (or that :)\nEOF\n)" --head ach/headgate	F3/F5: a literal --head AFTER a heredoc body with quotes and an unbalanced paren is still read → deny
+ask	$T/main2	gh pr create --fill $EXTRA	F3: a whole word from an expansion may carry --head → ask (was allow)
+ask	$T/main2	gh pr create "$@"	F3: "$@" in flag position → ask (was allow)
+# F4: publish detection sees through a command substitution (raw OR masked); the --head lookup must too.
+deny	$T/main2	gh pr -R $(git config remote.origin.url) create --head ach/headgate --fill	F4: unquoted substitution with blanks as the -R value before the verb → --head still read → deny (was allow)
+deny	$T/main2	gh pr -R `echo o/r` create --head ach/headgate	F4: backtick substitution as the -R value → deny (was allow)
+deny	$T/main2	gh pr -R "$(gh repo view --json nameWithOwner -q ".nameWithOwner")" create --head ach/headgate	F4: quoted substitution with inner double quotes → deny (was allow)
+deny	$T/main2	gh pr -R o/r create --head ach/headgate	F4 control: literal -R value → deny
+# F5: the word reader must not stop early and conclude "no --head".
+deny	$T/main2	gh pr create --title t --body-file <(printf body) --head ach/headgate	F5: process substitution before --head → deny (was allow)
+deny	$T/main2	gh pr create --body-file >(cat) --head ach/headgate	F5: >(…) before --head → deny (was allow)
+deny	$T/main2	gh pr create --title "$(printf "%s" "a) b")" --head ach/headgate	F5: a ) inside a quoted string within a substitution → deny (was allow)
+ask	$T/main2	gh pr create {--head,ach/headgate} --fill	F5: brace expansion that produces --head <branch> cannot be read → ask (was allow)
+allow	$T/quiet	gh pr create {--head,ach/quiet} --fill	F5: brace expansion, no gated work tree in this repository → quiet
+allow	$T/main2	gh pr create --label={bug,ui} --fill	F5: braces glued to another --flag= cannot produce --head → allow
+allow	$T/main2	gh pr create --title "{a,b}" --fill	F5: quoted braces are text → allow
+# F6: a deny that comes from another work tree than the cwd names that tree's marker by absolute path.
+deny	$T/main2	gh pr create --head ach/headgate --fill	F6: deny via --head names the marker of the judged work tree, absolute	git	$T/main2-gated/.plans/headgate.approved
+deny	$WT	git -C $REPO push	F6: deny via -C names the marker of the judged work tree, absolute	git	$REPO/.plans/pending.approved
+deny	$REPO	git push	F6: cwd is the gated tree → the relative instruction is kept	git	then write .plans/pending.approved
+# F7: spellings that had no row.
+deny	$REPO	gh pr -Ro/r create --fill	F7: attached -R value
+deny	$REPO	gh pr -R=o/r new --fill	F7: -R=<value>
+deny	$T/main2	gh pr create -Hach/headgate --fill	F7: -H<branch>
+deny	$T/main2	gh pr create -H=ach/headgate --fill	F7: -H=<branch>
+deny	$T/main2	gh pr create -dH ach/headgate	F7: -H behind a boolean shorthand (-d)
+deny	$T/main2	gh pr create -fH ach/headgate	F7: -H behind a boolean shorthand (-f)
+deny	$T/main2	gh pr create --fill --head ach/headgate>pr.log	F7: redirection glued after the --head value
+deny	$T/main2	gh pr create --fill 2>&1 --head ach/headgate	F7: redirection before --head
+allow	$T/main2	gh pr create --fill -- --head ach/headgate	F7: after `--` the words are not flags → allow
+deny	$T/main2	(gh pr create --head ach/headgate --fill)	F7: --head inside a subshell
+deny	$T/main2	url=$(gh pr create --head ach/headgate --fill)	F7: --head inside an unquoted command substitution
+deny	$T/main2	echo `gh pr create --head ach/headgate --fill`	F7: --head inside backticks
+deny	$T/main2	gh pr create --fill;gh pr new -H ach/headgate	F7: two PR-open commands on one line, the later one names the gated head
+deny	$T/main2	gh pr create --fill\ngh pr new -H ach/headgate --fill	F7: two PR-open commands on two lines
+deny	$T/notrepo	cd $T/main2 && gh pr create --head ach/headgate --fill	F7: a cd hop before the span picks the repository whose work trees are consulted
+allow	$T/main2	cd $T/quiet && gh pr create --head ach/headgate --fill	F7: cd into another repository: the branch has no work tree THERE → allow
+deny	$T/main2-detached	gh pr create --head ach/headgate --fill	F7: detached-HEAD cwd, gated --head → deny
+allow	$T/main2-detached	gh pr create --fill	F7: detached-HEAD cwd is never gated → allow
+allow	$T/main2	gh pr create --fill	F7: plan-less cwd, a sibling work tree is gated → cwd rule only → allow
+allow	$T/main2	git push	F7: plan-less cwd, plain push → allow (push handling unchanged)
+allow	$T/main2	gh pr create --head main --fill	F7: --head names the cwd's own plan-less branch → allow
+allow	$T/main2	gh pr create --head ach/approved --fill	F7: --head names a branch of ANOTHER repository's work tree → no work tree here → allow
+# F2 (NOT fixed here, pinned so the gap is visible): a PR opened inside a DOUBLE-QUOTED command substitution is quoted text to
+# publish detection — same for `git push` there since before this change. Flip this row when that is closed.
+allow	$REPO	url="$(gh pr create --fill)"	F2 KNOWN GAP: PR-open inside a double-quoted substitution is not seen (unchanged)
+deny	$REPO	url=$(gh pr new --fill)	F2: the unquoted substitution form is seen → deny (was allow)

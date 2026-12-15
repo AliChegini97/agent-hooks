@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # core/gate.sh — the ship gate, enforced in architecture. Deny `git push` /
-# `gh pr create` while the TARGET repo's current branch carries an active
+# `gh pr create` (alias `gh pr new`; any option word, `-R o/r` or `--title x`,
+# may sit between `gh`, `pr` and the verb) while the TARGET repo's current
+# branch carries an active
 # ship-issue gate key (.plans/<issue-id>.md, issue-id = branch basename) whose
 # approval marker (.plans/<issue-id>.approved) is missing — the agent writes
 # that marker only after the user's explicit yes at the ship stop, so the gate
@@ -33,6 +35,20 @@
 # matched as COMMANDS (quoted strings and heredoc bodies ignored), so a commit
 # message that mentions "git push" is not a push. `git push --dry-run` still
 # denies: a dry run reveals the intent to publish.
+#
+# `gh pr create|new --head <branch>` (`--head=<branch>`, `-H <branch>`, before
+# or after the verb) opens a PR for a branch that need not be the cwd's: the
+# work tree that has <branch> checked out (git worktree list) is judged IN
+# ADDITION to the cwd rule, so `gh pr create --head <gated branch>` from the
+# main checkout or an approved worktree denies. A branch no work tree is on, or
+# a cwd outside a repository, changes nothing (cwd rule only). A head that
+# cannot be read — `--head "$B"`, `--head "$(…)"`, a word that is itself an
+# expansion (`$EXTRA`, `{--head,b}`) — is treated like an unresolvable -C/cd
+# target: never turned into an allow while some work tree of that repository is
+# gated (`ask`); with no gated work tree there it changes nothing.
+# Not seen at all: `gh api` calls, the web page, `gh pr ready`, and a publish
+# inside a DOUBLE-QUOTED command substitution (`url="$(gh pr create …)"`,
+# `out="$(git push)"`: quoted text to publish detection).
 # Input: HOOK_COMMAND, HOOK_CWD. Output: core protocol (docs/CONTRACT.md).
 set -u
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/hooklib.sh"
@@ -40,12 +56,13 @@ set -u
 cmd="${HOOK_COMMAND:-}"; cwd="${HOOK_CWD:-$PWD}"
 [ -n "$cmd" ] || { printf 'decision\tallow\n'; exit 0; }
 
-# Gate 1: only commands that publish — `git [opts] push` or `gh pr create`,
+# Gate 1: only commands that publish — `git [opts] push` or `gh pr create|new`
+# (with any option words before or after `pr`),
 # including inside a one-level nested shell body (`bash -c "…"`, `eval "…"`,
 # `ssh host "…"`), which really executes. Deeper nesting is not a concern of
 # this guardrail.
 is_publish=0; outer_pub=0
-_pub() { hook_is_git_subcommand "$1" 'push' || hook_is_gh_subcommand "$1" 'pr[[:space:]]+create'; }
+_pub() { hook_is_git_subcommand "$1" 'push' || hook_is_gh_pr_subcommand "$1" '(create|new)'; }
 # A command substitution ($(…)/backtick) in the -C/cd TARGET carries whitespace
 # that leaks through hook_code_only and breaks the git…push span, so detect on
 # the raw command OR its command-sub-masked form (ALI-32). Masking only ADDS
@@ -85,8 +102,10 @@ fi
 # to it; the cwd decides only for a non-redirecting in-cwd push.
 TAB=$(printf '\t')
 
-# _gate_decide <resolve-string> <base-cwd> → one line: `allow`, `ask<TAB><token>`
-# or `deny<TAB><issue>`. This is Gate 2a + Gate 2 + Gate 3 for ONE publish site —
+# _gate_decide <resolve-string> <base-cwd> → one line: `allow`, `ask<TAB><token>`,
+# `askhead<TAB><word><TAB><gated work tree>` or
+# `deny<TAB><issue><TAB><judged work tree><TAB><branch>`. This is Gate 2a +
+# Gate 2 + Gate 3 + Gate 2b for ONE publish site —
 # and for EVERY `git … push` span inside that site (ALI-34): a site is judged
 # by all of its pushes, not by the first one grep happened to find, so
 # `git -C <approved> push; git -C <gated> push` cannot hide behind its first push.
@@ -100,7 +119,7 @@ TAB=$(printf '\t')
 # guess → `ask` (naming the token). A resolved target that IS gated (the cwd
 # fallback included, on ANY span) still `deny`s below — the stronger decision wins.
 _gate_decide() {
-  local rf="${1-}" bcwd="${2-}" utok target wt branch issue root
+  local rf="${1-}" bcwd="${2-}" utok target wt branch issue root hu
   utok=$(hook_target_unexpandable "$rf" "$bcwd" 'push') || utok=""
   # is_publish can see through a command substitution in the -C/cd target that
   # raw extraction cannot span — an unquoted $(…) with whitespace, nested
@@ -117,7 +136,8 @@ _gate_decide() {
   # the string's own spans are candidates — the base cwd is never injected — so
   # `git -C <approved> push; git -C <approved> push` from a gated cwd still
   # allows. A target inside a .git dir (`cd repo/.git && git push`) maps back to
-  # its work tree.
+  # its work tree. The work tree of each `gh pr create|new --head <branch>` is one
+  # more candidate (hook_gh_pr_head_dirs), judged by the same Gate 3.
   while IFS= read -r target; do
     [ -n "$target" ] && [ -d "$target" ] || continue
     if ! hook_in_git_repo "$target"; then
@@ -132,22 +152,36 @@ _gate_decide() {
     # span decides the site: deny beats the ask a sibling span may carry.
     if [ -n "$branch" ] && [ -n "$issue" ] && [ -n "$root" ] \
        && [ -f "$root/.plans/$issue.md" ] && [ ! -f "$root/.plans/$issue.approved" ]; then
-      printf 'deny%s%s' "$TAB" "$issue"; return 0
+      printf 'deny%s%s%s%s%s%s' "$TAB" "$issue" "$TAB" "$root" "$TAB" "$branch"; return 0
     fi
   done <<EOF
 $(hook_target_dirs "$rf" "$bcwd" 'push')
+$(hook_gh_pr_head_dirs "$rf" "$bcwd")
 EOF
   [ -n "$utok" ] && { printf 'ask%s%s' "$TAB" "$utok"; return 0; }
+  # Gate 2b — the same rule for `gh pr create|new --head`: a head that cannot be
+  # read (an expansion as the value, or as a whole word that may carry the flag)
+  # may name a gated branch, so it is not turned into an allow while some work
+  # tree of that repository has a plan without its marker → `ask`. No gated work
+  # tree there → nothing to hide → falls through to allow.
+  hu=$(hook_gh_pr_head_unreadable "$rf" "$bcwd") || hu=""
+  [ -n "$hu" ] && { printf 'askhead%s%s' "$TAB" "$hu"; return 0; }
   printf 'allow'
 }
 
-final=allow; final_issue=""; final_tok=""
+final=allow; final_issue=""; final_root=""; final_branch=""; final_tok=""; final_ask=""
 _absorb() {   # fold one _gate_decide result in: deny wins over ask wins over allow
-  local line="${1-}" dec pay
+  local line="${1-}" dec pay more
   dec="${line%%$TAB*}"; pay="${line#*$TAB}"; [ "$dec" = "$line" ] && pay=""
   case "$dec" in
-    deny) final=deny; [ -n "$final_issue" ] || final_issue="$pay" ;;
-    ask)  [ "$final" = deny ] || { final=ask; [ -n "$final_tok" ] || final_tok="$pay"; } ;;
+    deny)
+      final=deny
+      if [ -z "$final_issue" ]; then   # issue <TAB> judged work tree <TAB> branch
+        final_issue="${pay%%$TAB*}"; more="${pay#*$TAB}"; [ "$more" = "$pay" ] && more=""
+        final_root="${more%%$TAB*}"; final_branch="${more#*$TAB}"; [ "$final_branch" = "$more" ] && final_branch=""
+      fi ;;
+    ask|askhead)
+      [ "$final" = deny ] || { final=ask; [ -n "$final_tok" ] || { final_tok="$pay"; final_ask="$dec"; }; } ;;
   esac
 }
 
@@ -187,11 +221,26 @@ fi
 
 case "$final" in
   deny)
-    printf 'decision\tdeny\nreason\t%s\n' \
-      "BLOCKED by the ship gate: .plans/$final_issue.approved not found. This branch has a ship-issue gate key (.plans/$final_issue.md); show the ship stop, wait for the user's explicit yes, then write .plans/$final_issue.approved and retry." ;;
+    # The judged work tree is not always the one the command runs in (`git -C`,
+    # a `cd` hop, `gh pr create --head <branch>`): a relative `.plans/…` would
+    # then put the marker in the wrong checkout and the deny would repeat, so
+    # name the marker by absolute path and say which branch is meant.
+    here=$(hook_repo_root "$cwd") || here=""
+    if [ -n "$final_root" ] && [ "$final_root" != "$here" ]; then
+      printf 'decision\tdeny\nreason\t%s\n' \
+        "BLOCKED by the ship gate: $final_root/.plans/$final_issue.approved not found. Branch '$final_branch', checked out in work tree $final_root (not the directory this command runs in), has a ship-issue gate key ($final_root/.plans/$final_issue.md); show the ship stop, wait for the user's explicit yes, then write \"$final_root/.plans/$final_issue.approved\" and retry."
+    else
+      printf 'decision\tdeny\nreason\t%s\n' \
+        "BLOCKED by the ship gate: .plans/$final_issue.approved not found. This branch has a ship-issue gate key (.plans/$final_issue.md); show the ship stop, wait for the user's explicit yes, then write .plans/$final_issue.approved and retry."
+    fi ;;
   ask)
-    printf 'decision\task\nreason\t%s\n' \
-      "Ship gate: cannot resolve this publish's target directory — it is given by '$final_tok', which embeds a shell expansion, so .plans/<branch>.approved in the target repo cannot be verified. Re-run with a literal absolute path for -C/cd (e.g. git -C /abs/worktree push), or confirm this push is intended." ;;
+    if [ "$final_ask" = askhead ]; then
+      printf 'decision\task\nreason\t%s\n' \
+        "Ship gate: cannot read which branch this pull request is for — '${final_tok%%$TAB*}' is not a literal --head value — and work tree ${final_tok#*$TAB} has a ship-issue gate key without its approval marker, so the pull request may be for that branch. Re-run with a literal --head <branch> (or with no --head, from that branch's own work tree), or confirm this pull request is intended."
+    else
+      printf 'decision\task\nreason\t%s\n' \
+        "Ship gate: cannot resolve this publish's target directory — it is given by '$final_tok', which embeds a shell expansion, so .plans/<branch>.approved in the target repo cannot be verified. Re-run with a literal absolute path for -C/cd (e.g. git -C /abs/worktree push), or confirm this push is intended."
+    fi ;;
   *)
     printf 'decision\tallow\n' ;;
 esac

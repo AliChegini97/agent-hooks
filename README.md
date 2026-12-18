@@ -15,7 +15,7 @@ tests/parity.sh           fixtures + cases; run before every commit
 docs/CONTRACT.md          the core/adapter protocol and the platform facts it encodes
 ```
 
-Hook *registration* stays in the starters — `claude-code-starter/settings.json`
+Hook *registration* stays in the starters — `claude-code-starter/settings.template.json`
 and `cursor-starter/hooks.json` reference these adapters by file name.
 
 ## Rules
@@ -61,3 +61,6 @@ VERBOSE=1 tests/parity.sh       # raw adapter output on failure
 Add a hook: `core/<rule>.sh` + `adapters/claude/<name>.sh` +
 `adapters/cursor/<name>.sh` + `tests/cases/<name>.tsv`, then register `<name>`
 in both starters. Read `docs/CONTRACT.md` first.
+
+Retire or rename a hook: the Claude Code registration has to be deleted by hand
+on each machine — see "Retiring or renaming a hook" in `docs/CONTRACT.md`.

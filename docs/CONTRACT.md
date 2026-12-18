@@ -13,10 +13,32 @@ adapters/cursor/<name>.sh   ──┘                       └── ~/.cursor/
 ```
 
 Hook *registration* (which script runs on which event) stays in the starters:
-`claude-code-starter/settings.json` (`hooks:` block) and `cursor-starter/hooks.json`.
-Both reference hooks by file name, so the adapter file names are the contract with
-the starters. Adding a hook = adding a core + two adapters here **and** an entry in
-each starter.
+`claude-code-starter/settings.template.json` (`hooks:` block) and
+`cursor-starter/hooks.json`. Both reference hooks by file name, so the adapter
+file names are the contract with the starters. Adding a hook = adding a core +
+two adapters here **and** an entry in each starter.
+
+## Retiring or renaming a hook
+
+The two starters deliver a registration differently:
+
+- **Cursor:** `~/.cursor/hooks.json` is a symlink to the tracked file, so an
+  entry removed or renamed in `cursor-starter` is gone from the machine at once.
+- **Claude Code:** the `claude-code-starter` installer builds each machine's
+  `~/.claude/settings.json` by adding the template's registrations to what the
+  machine already has. It never removes one.
+
+So after any of these, delete the old entry from each machine's
+`~/.claude/settings.json` by hand:
+
+| Change | What a machine is left with until then |
+|---|---|
+| adapter retired | its registration stays and names a script that is no longer linked |
+| adapter renamed | the new name is added; the old one stays and names a script that is no longer linked |
+| matcher changed in the template | the entry under the old matcher stays, so the script runs under both |
+
+`install.sh` here ends by printing every hook command in the live settings;
+compare that list with `adapters/claude/` to find a leftover.
 
 ## Core scripts (`core/<rule>.sh`)
 

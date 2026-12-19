@@ -4,8 +4,9 @@ Claude Code has no `secrets-guard` adapter. Its `Read(...)` permission-deny rule
 already do the job — and, unlike Cursor's `beforeReadFile`, they also cover
 `cat`/`head`/`sed` of those paths from Bash — so Claude mirrors
 `config/secret-paths.txt` declaratively. Paste this block into
-`claude-code-starter/settings.json` under `permissions.deny` (replacing the four
-existing `Read(...)` rules), keeping `"Bash(sudo:*)"`:
+`claude-code-starter/settings.template.json` under `permissions.deny`, in place
+of the `Read(...)` rules already there, keeping the `Edit(...)` rules (below)
+and `"Bash(sudo:*)"`:
 
 ```json
 "Read(**/.env)",
@@ -63,6 +64,16 @@ stand in for the machine's `ZONE_*_GITCONFIG` fragments):
 grep -Ev '^[[:space:]]*(#|!|$)' config/secret-paths.txt | grep -v '^\*\*/' | sed 's/.*/"Edit(&)",/'
 printf '"Edit(~/.gitconfig)",\n"Edit(~/.gitconfig-*)"\n'
 ```
+
+## On a machine, rules are only added
+
+The template is not the file Claude Code reads. The `claude-code-starter`
+installer joins the template's `permissions.deny` into each machine's
+`~/.claude/settings.json` and never removes a rule from it. A rule added to the
+template reaches a machine at its next starter install. A rule dropped from the
+template (because its entry left `config/secret-paths.txt`) stays on every
+machine that already has it, until it is deleted from that machine's
+`~/.claude/settings.json` by hand.
 
 ## Mapping notes
 

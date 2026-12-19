@@ -62,7 +62,8 @@ if [ "${1:-}" != "--no-test" ]; then
 fi
 
 echo
-echo "Registered by the starters (must match adapter file names):"
+echo "Hook commands registered on this machine (the starters' entries must match adapter"
+echo "file names; ~/.claude/settings.json can also hold your own hooks and leftovers):"
 [ -f "$HOME/.claude/settings.json" ] && jq -r '.hooks | to_entries[] | .value[].hooks[].command' "$HOME/.claude/settings.json" 2>/dev/null | sed 's/^/  claude: /' || true
 [ -f "$HOME/.cursor/hooks.json" ] && jq -r '.hooks | to_entries[] | .value[].command' "$HOME/.cursor/hooks.json" 2>/dev/null | sed 's/^/  cursor: /' || true
 echo "Done."
